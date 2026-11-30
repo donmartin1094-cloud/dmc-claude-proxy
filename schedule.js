@@ -469,7 +469,11 @@ function isWorkday(dateKey) {
   return dow!==0 && dow!==6 && !holidays.has(dateKey);
 }
 function slotHasWork(key, slot) {
-  const block = (schedData[key]||{})[slot];
+  // getSlotData() resolves extra_N through schedData[key].extras[idx].data —
+  // a direct schedData[key][slot] lookup (the old implementation) is always
+  // undefined for extras, which made this always report "no work" for any
+  // extra/second-stop slot regardless of what was actually scheduled there.
+  const block = getSlotData(key, slot);
   if (!block) return false;
   if (block.rainedOut) return true;
   if (block.type && block.type!=='blank') return true;
@@ -869,15 +873,30 @@ function _mobMoveShowBanner() {
   }, { passive: true });
 })();
 
+// Display name for a slot's crew — top/bottom from the foreman roster,
+// extras (including second stops) from their own stored foreman name.
+// Shared by every rainout notification/message so extras never get
+// mislabeled with the bottom foreman's name.
+function _roSlotForemanLabel(key, slot) {
+  if (slot === 'top') return (typeof foremanRoster !== 'undefined' && foremanRoster[0]) || 'Filipe Joaquim';
+  if (slot === 'bottom') return (typeof foremanRoster !== 'undefined' && foremanRoster[1]) || 'Mario Arruda';
+  const idx = parseInt(slot.replace('extra_',''), 10);
+  const ex = (schedData[key] && schedData[key].extras && schedData[key].extras[idx]) || null;
+  return (ex && ex.foreman) || ('Extra Crew ' + (idx + 1));
+}
+
 function rainOutBlock(key, slot) {
   if (!isAdmin()) return;
 
-  const cur = (schedData[key]||{})[slot];
+  // getSlotData() resolves top/bottom/extra_N alike (extras live in
+  // schedData[key].extras[idx].data, not a direct schedData[key][slot]
+  // property) and returns a live reference, so mutating it here persists.
+  const cur = getSlotData(key, slot);
 
   // ── Toggle OFF: remove rain-out flag ─────────────────────────────────
-  if (cur?.rainedOut) {
+  if (cur.rainedOut) {
     if (!confirm('Remove rain-out flag? (Jobs will NOT shift back automatically.)')) return;
-    schedData[key][slot].rainedOut = false;
+    cur.rainedOut = false;
     saveSchedDataDirect(); renderSchedule(); return;
   }
 
@@ -892,11 +911,11 @@ function rainOutBlock(key, slot) {
   // deliberately separate, explicit flow (_roOpenStep2 / _roExecutePush),
   // reached only via the "Push Everything Back" button.
   // ─────────────────────────────────────────────────────────────────────
-  schedData[key][slot].rainedOut = true;
+  cur.rainedOut = true;
   saveSchedDataDirect();
   renderSchedule();
 
-  const foreman = slot === 'top' ? 'Filipe Joaquim' : 'Mario Arruda';
+  const foreman = _roSlotForemanLabel(key, slot);
   pushNotif('info', '🌧 Rained Out',
     escHtml(foreman.split(' ')[0]) + '\'s block on ' + fmtScheduleDate(key) +
     ' marked as rained out. Schedule left unchanged.',
@@ -905,16 +924,6 @@ function rainOutBlock(key, slot) {
 
 // ── Rainout Modal — smarter reschedule with open-slot preview ─────────────────
 var _roPending = null; // { key, slot, moves: [{name, from, to}] }
-
-function _roFindNextOpenFrom(slot, fromKey) {
-  // First workday >= fromKey where the slot has no work scheduled
-  var scan = fromKey;
-  for (var ri = 0; ri < 90; ri++) {
-    if (!slotHasWork(scan, slot)) return scan;
-    scan = nextWorkday(scan);
-  }
-  return scan;
-}
 
 function _roCalcMoves(key, slot) {
   // Collect today + every consecutive occupied workday that follows
@@ -929,13 +938,17 @@ function _roCalcMoves(key, slot) {
     }
   }
   if (run.length === 0) return [];
-  // Assign each job to the next sequential open slot (sequentially non-overlapping)
+  // `scan` now holds the first genuinely open workday right after the run —
+  // that's where the LAST job in the run lands. Every other job simply slides
+  // into run[mi+1], which is already the next workday after it (that's how
+  // `run` was built), so each job cascades exactly one workday instead of
+  // jumping to the first open day found by re-scanning the still-unmodified
+  // schedule (which skips every day about to be vacated by this same push
+  // and can land a job a week or more out on a fully-booked schedule).
   var moves = [];
-  var searchFrom = nextWorkday(key);
   for (var mi = 0; mi < run.length; mi++) {
-    var dest = _roFindNextOpenFrom(slot, searchFrom);
+    var dest = (mi + 1 < run.length) ? run[mi + 1] : scan;
     moves.push({ name: getBlockJobName(run[mi], slot), from: run[mi], to: dest });
-    searchFrom = nextWorkday(dest);
   }
   return moves;
 }
@@ -943,8 +956,8 @@ function _roCalcMoves(key, slot) {
 function rainOutModal(key, slot) {
   if (!isAdmin()) return;
   // If already rained out, toggle off via original function
-  var cur = (schedData[key] || {})[slot];
-  if (cur && cur.rainedOut) { rainOutBlock(key, slot); return; }
+  var cur = getSlotData(key, slot);
+  if (cur.rainedOut) { rainOutBlock(key, slot); return; }
   if (!slotHasWork(key, slot)) {
     alert('No job is scheduled on this block to rain out.');
     return;
@@ -958,7 +971,7 @@ function _roOpenStep1() {
   var key   = _roPending.key;
   var slot  = _roPending.slot;
   var moves = _roPending.moves;
-  var foreman = slot === 'top' ? (foremanRoster[0] || 'Filipe Joaquim') : (foremanRoster[1] || 'Mario Arruda');
+  var foreman = _roSlotForemanLabel(key, slot);
   document.getElementById('_rainoutModal')?.remove();
   var modal = document.createElement('div');
   modal.id = '_rainoutModal';
@@ -1041,7 +1054,7 @@ function _roExecutePush() {
   saveSchedDataDirect();
   renderSchedule();
   document.getElementById('_rainoutModal')?.remove();
-  var foreman = slot === 'top' ? (foremanRoster[0] || 'Filipe Joaquim') : (foremanRoster[1] || 'Mario Arruda');
+  var foreman = _roSlotForemanLabel(key, slot);
   pushNotif('success', '🌧 Rainout — Schedule Pushed',
     escHtml(foreman.split(' ')[0]) + '\'s ' + moves.length + ' job' + (moves.length !== 1 ? 's' : '') +
     ' moved to next available open slots.',
@@ -2983,6 +2996,7 @@ function renderExtraBlock(key, idx, ex, isLast) {
   const fc = (effectiveType === 'day' || effectiveType === 'night') ? '#ffffff' : '#000000';
   const fcDim = fc === '#ffffff' ? '#ffffff' : fc + '80';
   const fields = bdata.fields || {};
+  const isRainedOut = !!bdata.rainedOut;
 
   const fieldsHtml = BLOCK_FIELDS.map(f => {
     if (f.type === 'operators' || f.type === 'equipment' || f.type === 'material') {
@@ -3205,20 +3219,25 @@ function renderExtraBlock(key, idx, ex, isLast) {
     <button class="sched-queue-btn" onclick="addBlockToQueue('${key}','${slot}')" title="Send to queue">→</button>`;
 
   const isSecondStop = !!ex.parentSlot;
+  const rainoutBadge = isRainedOut ? '<span class="sched-rainedout-badge">🌧 Rain Out</span>' : '';
+  const rainoutBtn = isAdmin() ? `<button class="sched-rainout-btn${isRainedOut?' is-rained-out':''}" onclick="rainOutModal('${key}','${slot}')" title="${isRainedOut?'Remove rain-out flag':'Mark as rained out'}">🌧${isRainedOut?' Rained Out':''}</button>` : '';
   return `
-    <div class="sched-block sched-extra-block${isLast?' sched-block-bottom':''}${isSecondStop?' sched-second-stop':''}"
+    <div class="sched-block sched-extra-block${isLast?' sched-block-bottom':''}${isSecondStop?' sched-second-stop':''}${isRainedOut?' rained-out':''}"
          data-date-key="${key}" data-block-slot="${slot}" data-block-type="${effectiveType}" data-parent-slot="${ex.parentSlot||''}"
          style="background:${extraBg};color:${fc};"
          ondragover="schedBlockDragOver(event,'${key}','${slot}','${effectiveType}')"
          ondragleave="schedBlockDragLeave(event)"
          ondrop="schedBlockDrop(event,'${key}','${slot}','${effectiveType}')">
       <button class="sched-extra-remove" onclick="removeExtraBlock('${key}',${idx})" title="Remove this card">✕</button>
-      ${isSecondStop ? '' : `
+      ${isSecondStop
+        ? ((rainoutBadge || rainoutBtn) ? `<div class="sched-block-header-row2" style="display:flex;align-items:center;gap:6px;justify-content:flex-end;">${rainoutBadge}${rainoutBtn}</div>` : '')
+        : `
       <div class="sched-block-header">
         <div class="sched-block-header-row1">
           <span class="sched-foreman-name">${ex.foreman||'Extra Crew'}</span>
+          ${rainoutBadge}
         </div>
-        ${isAdmin() ? `<div class="sched-block-header-row2"><button class="sched-rainout-btn${bdata.rainedOut?' is-rained-out':''}" onclick="rainOutModal('${key}','${slot}')" title="${bdata.rainedOut?'Remove rain-out flag':'Mark as rained out'}">🌧${bdata.rainedOut?' Rained Out':''}</button></div>` : ''}
+        ${isAdmin() ? `<div class="sched-block-header-row2">${rainoutBtn}</div>` : ''}
       </div>`}
       <div class="sched-fields sched-drag-handle" draggable="true"
            ondragstart="schedBlockDragStart(event,'${key}','${slot}')"
@@ -5580,6 +5599,7 @@ function renderSchedule() {
             <div class="sched-block-header" style="${isAfterNight ? 'background:#4a4a4a;border-bottom:2px solid #666;' : ''}">
               <div class="sched-block-header-row1">
                 <span class="sched-foreman-name">${slot==='top'?(foremanRoster[0]||'Filipe Joaquim'):(foremanRoster[1]||'Mario Arruda')}</span>
+                ${isRainedOut ? '<span class="sched-rainedout-badge">🌧 Rain Out</span>' : ''}
                 ${((schedData[key]?.extras)||[]).some(x=>x.parentSlot===slot) ? `<span style="background:#f59e0b;color:#000;border-radius:12px;padding:2px 10px;font-size:11px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:24px;white-space:nowrap;margin-left:4px;" onclick="event.stopPropagation();_toggleSecondStop('${key}','${slot}',event)">${_schedSecondStopOpen[key+'_'+slot] === false ? '▶' : '▼'} 2nd Stop Today</span>` : ''}
                 <span style="flex:1;"></span>
                 ${!lookaheadBlockout && isAdmin() ? `<button class="sched-rainout-btn${isRainedOut?' is-rained-out':''}" onclick="rainOutModal('${key}','${slot}')" title="${isRainedOut?'Remove rain-out flag':'Mark as rained out'}">🌧${isRainedOut?' Rained Out':''}</button>` : ''}
