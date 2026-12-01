@@ -112,6 +112,45 @@ async function fetchGPSDevices() {
   throw new Error('GPS fetch failed — all endpoints unavailable');
 }
 
+// Caches a trimmed GPS snapshot to localStorage so the main DMC app's
+// Equipment tab (_fleetGetGpsData/_fleetGpsInfoFor in index.html) can read
+// live locations without its own API hookup, and so this component's own
+// "live fetch came back empty, fall back to cache" path has something to
+// show. Only the fields either consumer actually reads are kept (the raw
+// OneStepGPS response carries a lot more per device), devices that haven't
+// reported in 24h+ are dropped since neither consumer treats them as live
+// anyway, and the write is skipped entirely if the trimmed payload still
+// comes out over ~200KB rather than risk pushing localStorage over quota.
+function cacheGpsSnapshot(list) {
+  try {
+    const now = Date.now();
+    const trimmed = (list || [])
+      .filter(d => {
+        const pt = d && d.latest_device_point;
+        return !!(pt && pt.dt_tracker && (now - new Date(pt.dt_tracker).getTime()) < 24 * 60 * 60 * 1000);
+      })
+      .map(d => ({
+        device_id: d.device_id,
+        display_name: d.display_name,
+        latest_device_point: {
+          speed: d.latest_device_point.speed,
+          drive_status: d.latest_device_point.drive_status,
+          formatted_address: d.latest_device_point.formatted_address,
+          lat: d.latest_device_point.lat,
+          lng: d.latest_device_point.lng,
+          dt_tracker: d.latest_device_point.dt_tracker,
+          dt_server: d.latest_device_point.dt_server
+        }
+      }));
+    const payload = JSON.stringify({ ts: now, devices: trimmed });
+    if (payload.length > 200 * 1024) {
+      console.warn('[Heimdall] GPS cache payload too large (' + payload.length + ' bytes) — skipped write');
+      return;
+    }
+    localStorage.setItem('dmc_gps_cache', payload);
+  } catch(e) {}
+}
+
 // ─── CLAUDE API ───────────────────────────────────────────────────────────────
 async function callClaude(messages, maxTokens = 4096) {
   const res = await fetch('/.netlify/functions/claude-proxy', {
@@ -1893,7 +1932,7 @@ function App() {
           setLastRefresh(new Date());
           matchDevicesToJobs(list);
           // Cache GPS snapshot so main Equipment tab can read live locations
-          try { localStorage.setItem('dmc_gps_cache', JSON.stringify({ ts: Date.now(), devices: list })); } catch(e) {}
+          cacheGpsSnapshot(list);
         })
         .catch(() => { if (!isDriverUser) setGpsConnected(false); setGpsHibernated(false); })
         .finally(() => setGpsLoading(false));
@@ -2080,7 +2119,7 @@ function App() {
         setGpsHibernated(list.length === 0);
         setLastRefresh(new Date());
         matchDevicesToJobs(list);
-        try { localStorage.setItem('dmc_gps_cache', JSON.stringify({ ts: Date.now(), devices: list })); } catch(e) {}
+        cacheGpsSnapshot(list);
       })
       .catch(() => { setGpsConnected(false); setGpsHibernated(false); })
       .finally(() => { setSyncing(false); setGpsLoading(false); });
@@ -2772,7 +2811,7 @@ Be specific, practical, and flag any uncertainties clearly.`;
                   <div style={{marginBottom:'16px',fontFamily:"'DM Mono',monospace",fontSize:'10px',color:'rgba(155,148,136,0.5)',display:'flex',alignItems:'center',gap:'8px'}}>
                     {gpsLoading ? '📡 Loading live GPS…' : '📡 GPS unavailable — tap to retry'}
                     {!gpsLoading && (
-                      <button onClick={() => { setGpsLoading(true); fetchGPSDevices().then(d => { const l=d.result_list||[]; setGpsDevices(l); try{localStorage.setItem('dmc_gps_cache',JSON.stringify({ts:Date.now(),devices:l}));}catch(e){} }).catch(()=>{}).finally(()=>setGpsLoading(false)); }}
+                      <button onClick={() => { setGpsLoading(true); fetchGPSDevices().then(d => { const l=d.result_list||[]; setGpsDevices(l); cacheGpsSnapshot(l); }).catch(()=>{}).finally(()=>setGpsLoading(false)); }}
                         style={{background:'rgba(90,180,245,0.1)',border:'1px solid rgba(90,180,245,0.3)',borderRadius:'4px',color:'#5ab4f5',fontFamily:"'DM Mono',monospace",fontSize:'9px',padding:'2px 8px',cursor:'pointer'}}>↺</button>
                     )}
                   </div>

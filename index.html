@@ -3644,13 +3644,20 @@
 function _checkLocalStorageSize() {
   try {
     var total = 0;
+    var sizes = [];
     for (var key in localStorage) {
       if (localStorage.hasOwnProperty(key)) {
-        total += (localStorage[key].length + key.length) * 2;
+        var sz = (localStorage[key].length + key.length) * 2;
+        total += sz;
+        sizes.push([key, sz]);
       }
     }
     if (total > 4 * 1024 * 1024) {
       console.warn('[localStorage] Usage exceeds 4MB:', (total / 1024 / 1024).toFixed(2) + 'MB');
+      sizes.sort(function(a, b) { return b[1] - a[1]; });
+      console.warn('[localStorage] Largest keys:', sizes.slice(0, 10).map(function(s) {
+        return s[0] + ': ' + (s[1] / 1024).toFixed(1) + 'KB';
+      }).join(', '));
     }
     return total;
   } catch(e) { return 0; }
@@ -3658,8 +3665,8 @@ function _checkLocalStorageSize() {
 </script>
 <script src="/ui-components.js?v=3"></script>
 <script src="/slips.js?v=3"></script>
-<script src="/schedule.js?v=20"></script>
-<script src="/reports.js?v=8"></script>
+<script src="/schedule.js?v=21"></script>
+<script src="/reports.js?v=9"></script>
 <script src="/mixslip-scanner.js?v=3"></script>
 <script>
 // Global crash reporter for production troubleshooting.
@@ -30522,6 +30529,7 @@ async function fbLoadAll() {
         } else if (key === 'blocktypes') { blockTypes = val; }
         else if (key === 'foremans')   { foremanRoster = val; }
         else if (key === 'employees')  { employees = Array.isArray(val) ? val : employees; localStorage.setItem(EMPLOYEES_KEY, JSON.stringify(employees)); _checkLocalStorageSize(); }
+        else if (key === 'dismissed_invoice_slots') { if (val && typeof val === 'object') { dismissedInvoiceSlots = val; localStorage.setItem(DISMISSED_INV_SLOTS_KEY, JSON.stringify(dismissedInvoiceSlots)); _checkLocalStorageSize(); } }
         else if (key === 'special_actions') { if (Array.isArray(val) && val.length) specialActions = val; }
         else if (key === 'rental_crews') { if (Array.isArray(val)) rentalCrews = val; }
         else if (key === 'tab_perms') {
@@ -31106,6 +31114,7 @@ async function initApp(username) {
               else if (key === 'foremans')   { foremanRoster = val; localStorage.setItem(FOREMAN_KEY, JSON.stringify(val)); _settingsRefreshPanel('rosters');  _checkLocalStorageSize();}
               else if (key === 'operators')  { operatorsList = val; localStorage.setItem(OPERATORS_KEY, JSON.stringify(val)); _settingsRefreshPanel('rosters');  _checkLocalStorageSize();}
               else if (key === 'employees')  { employees = Array.isArray(val) ? val : employees; localStorage.setItem(EMPLOYEES_KEY, JSON.stringify(employees)); _settingsRefreshPanel('rosters'); _checkLocalStorageSize(); }
+              else if (key === 'dismissed_invoice_slots') { if (val && typeof val === 'object') { dismissedInvoiceSlots = val; localStorage.setItem(DISMISSED_INV_SLOTS_KEY, JSON.stringify(dismissedInvoiceSlots)); _checkLocalStorageSize(); } }
               else if (key === 'equipment')  { equipmentList = val; localStorage.setItem(EQUIPMENT_KEY, JSON.stringify(val)); _settingsRefreshPanel('rosters');  _checkLocalStorageSize();}
               else if (key === 'equipment_categories') { equipmentCategoryList = val; localStorage.setItem(EQUIPMENT_CAT_KEY, JSON.stringify(val)); _settingsRefreshPanel('rosters');  _checkLocalStorageSize();}
               else if (key === 'equipment_cat_map')    { equipmentCategoryMap = val; localStorage.setItem(EQUIPMENT_CAT_MAP_KEY, JSON.stringify(val)); _settingsRefreshPanel('rosters');  _checkLocalStorageSize();}
@@ -31822,8 +31831,13 @@ function _crewConfirmGetScheduleBlocks(dateKey) {
     var bl = slot || {};
     if (!bl.type || bl.type === 'blank') return;
     var f = bl.fields || {};
-    var foremanName = f.foreman || f.crew || foremanRoster[foremIdx] || ('Crew ' + (foremIdx + 1));
     var jobLoc = f.jobName || f.jobNum || f.location || '';
+    // A non-blank type with no job name/number isn't scheduled work — just a
+    // block that was cycled to a type (e.g. "Day Work") and never filled in.
+    // Treating that as "has work" is what let a report get auto-drafted for
+    // an empty Sunday: the type wasn't 'blank', so this gate used to pass.
+    if (!jobLoc && !f.jobNum) return;
+    var foremanName = f.foreman || f.crew || foremanRoster[foremIdx] || ('Crew ' + (foremIdx + 1));
     var gcN = f.gcName || f.owner || '';
     var plantLoc = f.plant || f.plantName || f.plantLocation || '';
     blocks.push({ slot: slotId, foreman: foremanName, jobLocation: jobLoc, gcName: gcN, plantLocation: plantLoc, jobNumber: f.jobNum || '', type: bl.type || '', isNight: !!(f.nightShift || f.night || (bl.type || '').toLowerCase().includes('night')), rainedOut: !!bl.rainedOut });
@@ -31847,6 +31861,7 @@ function _crewConfirmGetScheduleBlocks(dateKey) {
     if (!bl.type || bl.type === 'blank') return;
     var f = bl.fields || {};
     var jobLoc = f.jobName || f.jobNum || f.location || '';
+    if (!jobLoc && !f.jobNum) return; // same "no real job" gate as top/bottom above
     var gcN = f.gcName || f.owner || '';
     var plantLoc = f.plant || f.plantName || f.plantLocation || '';
     var isNight = !!(f.nightShift || f.night || (bl.type || '').toLowerCase().includes('night'));
@@ -31947,6 +31962,14 @@ function _adminVerifyShow(dateKey) {
   // scheduled" (both clear rainedOut, so those blocks show up here like any
   // other scheduled block). A block still awaiting an answer — or confirmed
   // as a full rainout — never gets a report or invoice stub.
+  // Nothing auto-drafts on a Sunday or holiday — this check has no human in
+  // the loop (unlike the Crew Location Check's Yes/Confirm buttons), so it's
+  // the one place a schedule anomaly (a block with a type but no real job —
+  // now excluded by _crewConfirmGetScheduleBlocks itself — or a stray entry
+  // some other way) could silently draft a report nobody asked for.
+  var _avDow = new Date(dateKey + 'T12:00:00').getDay();
+  var _avIsSundayOrHoliday = _avDow === 0 || (typeof holidays !== 'undefined' && holidays.has(dateKey));
+
   var draftsAdded = false;
   normalBlocks.forEach(function(block) {
     if (!block.foreman) return;
@@ -31955,9 +31978,13 @@ function _adminVerifyShow(dateKey) {
       if (block.slot && r.scheduleSlot) return r.scheduleSlot === block.slot;
       return (r.foreman || '').toLowerCase() === (block.foreman || '').toLowerCase();
     });
-    if (!exists && typeof _crewConfirmBuildReport === 'function') {
-      foremanReports.push(_crewConfirmBuildReport(dateKey, block, null));
-      draftsAdded = true;
+    if (exists || _avIsSundayOrHoliday) return;
+    if (typeof _crewConfirmBuildReport === 'function') {
+      var _newReport = _crewConfirmBuildReport(dateKey, block, null);
+      if (_newReport) {
+        foremanReports.push(_newReport);
+        draftsAdded = true;
+      }
     }
   });
   if (draftsAdded && typeof saveForemanReports === 'function') saveForemanReports();

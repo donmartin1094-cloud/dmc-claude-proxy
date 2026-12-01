@@ -9677,7 +9677,39 @@ function buildDailyOrder(dateKey, slot) {
 // ── 2 Week Lookahead ──
 const LOOKAHEADS_KEY = 'pavescope_lookaheads';
 var lookaheads = (function(){ try { const p = JSON.parse(localStorage.getItem(LOOKAHEADS_KEY)); return Array.isArray(p) ? p : []; } catch(e) { return []; } })();
-// { id, supplier, dateRange, createdAt, imageData (base64 png) }
+// { id, supplier, dateRange, createdAt, htmlUrl, htmlPath }
+// htmlData (full inline HTML) is legacy — new lookaheads upload to Firebase
+// Storage instead (see captureLookaheadAndSave) and never set it.
+
+// One-time, best-effort upload of any lookahead still carrying its full HTML
+// inline (from before Storage upload existed) — called lazily from
+// renderReports() rather than at load, since uploadFileToStorage() needs
+// Firebase Storage to already be initialized. Only clears htmlData once its
+// upload is confirmed; a failed one is simply retried next call.
+var _lookaheadMigrationDone = false;
+async function _migrateLookaheadHtmlData() {
+  if (_lookaheadMigrationDone) return;
+  if (typeof uploadFileToStorage !== 'function' || !Array.isArray(lookaheads)) return;
+  const pending = lookaheads.filter(l => l.htmlData && !l.htmlUrl);
+  if (!pending.length) { _lookaheadMigrationDone = true; return; }
+  for (const la of pending) {
+    try {
+      const file = new File([la.htmlData], la.fileName || (la.id + '.html'), { type: 'text/html' });
+      const res = await uploadFileToStorage(file, 'lookaheads');
+      const idx = lookaheads.findIndex(l => l.id === la.id);
+      if (idx >= 0) {
+        lookaheads[idx].htmlUrl = res.url;
+        lookaheads[idx].htmlPath = res.path;
+        delete lookaheads[idx].htmlData; // only now that the upload is confirmed
+      }
+    } catch (e) {
+      console.warn('[Lookahead] Migration upload failed for', la.id, '— will retry next load:', e);
+    }
+  }
+  localStorage.setItem(LOOKAHEADS_KEY, JSON.stringify(lookaheads));
+  _checkLocalStorageSize();
+  _lookaheadMigrationDone = true;
+}
 
 const JOB_MIX_FORMULAS_KEY = 'pavescope_job_mix_formulas';
 var jobMixFormulas = (function(){ try { const p = JSON.parse(localStorage.getItem(JOB_MIX_FORMULAS_KEY)); return Array.isArray(p) ? p : []; } catch(e) { return []; } })();
@@ -9962,19 +9994,22 @@ async function captureLookaheadAndSave(supplier, dateRange) {
   const fileName = `${safeSupplier} — 2 Week Lookahead #${num} ${safeDateRange}.html`;
 
   const id = Date.now().toString();
+  // No htmlData here — the full HTML snapshot is uploaded to Firebase
+  // Storage below and fetched on demand by downloadLookahead(). Storing it
+  // inline in localStorage for every lookahead (up to 50 kept) is what grew
+  // pavescope_lookaheads unbounded.
   const lookahead = {
     id,
     supplier,
     dateRange,
     num,
     fileName,
-    createdAt: new Date().toLocaleString('en-US'),
-    htmlData: htmlPreview
+    createdAt: new Date().toLocaleString('en-US')
   };
 
   lookaheads.unshift(lookahead);
   if (lookaheads.length > 50) lookaheads = lookaheads.slice(0, 50);
-  localStorage.setItem(LOOKAHEADS_KEY, JSON.stringify(lookaheads.map(l => ({...l}))));
+  localStorage.setItem(LOOKAHEADS_KEY, JSON.stringify(lookaheads));
   _checkLocalStorageSize();
 
   // Show success notification
@@ -9983,6 +10018,25 @@ async function captureLookaheadAndSave(supplier, dateRange) {
   _showLookaheadToast(supplier, dateRange);
 
   if (activeTab === 'reports') renderReports();
+
+  // Upload the HTML snapshot in the background — the metadata above is
+  // already saved and visible, so a slow/failed upload doesn't block the
+  // user. _migrateLookaheadHtmlData() retries any that fail on next load.
+  try {
+    if (typeof uploadFileToStorage === 'function') {
+      const file = new File([htmlPreview], fileName, { type: 'text/html' });
+      const res = await uploadFileToStorage(file, 'lookaheads');
+      const idx = lookaheads.findIndex(l => l.id === id);
+      if (idx >= 0) {
+        lookaheads[idx].htmlUrl = res.url;
+        lookaheads[idx].htmlPath = res.path;
+        localStorage.setItem(LOOKAHEADS_KEY, JSON.stringify(lookaheads));
+        _checkLocalStorageSize();
+      }
+    }
+  } catch (e) {
+    console.warn('[Lookahead] HTML upload failed — download will regenerate fresh HTML instead:', e);
+  }
 }
 
 function buildLookaheadHTML(supplier, dateRange) {
@@ -11682,6 +11736,10 @@ function clearLookahead() {
 function deleteLookahead(id) {
   if (!Array.isArray(lookaheads)) { lookaheads = []; }
   if (!confirm('Delete this lookahead?')) return;
+  const la = lookaheads.find(l => l.id === id);
+  if (la && la.htmlPath && typeof deleteFileFromStorage === 'function') {
+    deleteFileFromStorage(la.htmlPath).catch(() => {});
+  }
   lookaheads = lookaheads.filter(l => l.id !== id);
   localStorage.setItem(LOOKAHEADS_KEY, JSON.stringify(lookaheads));
   _checkLocalStorageSize();
@@ -11705,10 +11763,20 @@ function previewLookahead(id) {
   );
 }
 
-function downloadLookahead(id) {
+async function downloadLookahead(id) {
   const la = lookaheads.find(l => l.id === id);
   if (!la) return;
-  const blob = new Blob([la.htmlData], { type: 'text/html' });
+  let html = la.htmlData || null;
+  if (!html && la.htmlUrl) {
+    try {
+      const res = await fetch(la.htmlUrl);
+      html = await res.text();
+    } catch (e) {
+      console.warn('[Lookahead] Could not fetch saved snapshot, regenerating fresh HTML instead:', e);
+    }
+  }
+  if (!html) html = buildLookaheadHTML(la.supplier, la.dateRange);
+  const blob = new Blob([html], { type: 'text/html' });
   downloadBlob(blob, la.fileName);
 }
 
