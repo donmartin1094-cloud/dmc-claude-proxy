@@ -885,6 +885,52 @@ function _roSlotForemanLabel(key, slot) {
   return (ex && ex.foreman) || ('Extra Crew ' + (idx + 1));
 }
 
+// Shared card badge for a slot the Verify Shift Reports rainout prompt
+// resolved as "alternative job was done" — shows the real job on the card
+// (card renders normally, not greyed, since rainedOut was cleared) while
+// still flagging that it wasn't the originally scheduled job.
+function _roAltJobBadgeHtml(key, slot, bdata) {
+  if (!bdata || bdata.rainoutResult !== 'alternative' || !bdata.originalPlan) return '';
+  const orig = bdata.originalPlan;
+  const origDesc = [orig.jobNum ? '#' + orig.jobNum : '', orig.jobName].filter(Boolean).join(' ') || 'original job';
+  const tip = ('Originally scheduled: ' + origDesc).replace(/"/g, '&quot;');
+  const clickAttr = isAdmin() ? ` onclick="event.stopPropagation();_roRestoreOriginalPlan('${key}','${slot}')"` : '';
+  return `<span class="sched-altjob-badge" title="${tip}" style="display:inline-flex;align-items:center;background:rgba(80,130,220,0.18);border:1px solid rgba(80,130,220,0.5);color:#9fc0ef;border-radius:10px;padding:2px 8px;font-family:'DM Mono',monospace;font-size:9px;font-weight:700;white-space:nowrap;flex-shrink:0;${isAdmin() ? 'cursor:pointer;' : ''}"${clickAttr}>🌧 Alt job (rainout)</span>`;
+}
+
+// Admin-only undo for an "alternative job" rainout resolution — puts the
+// originally scheduled job back on the card and marks the slot rained out
+// again, ready to go through the rainout prompt fresh next time.
+function _roRestoreOriginalPlan(key, slot) {
+  if (!isAdmin()) return;
+  const bdata = getSlotData(key, slot);
+  if (!bdata.originalPlan) { alert('No original plan saved for this block.'); return; }
+  if (!confirm('Restore the original scheduled job and mark this block rained out again? The alternative job info will be cleared.')) return;
+  const orig = bdata.originalPlan;
+  if (!bdata.fields) bdata.fields = {};
+  bdata.fields.jobNum   = orig.jobNum   || '';
+  bdata.fields.jobName  = orig.jobName  || '';
+  bdata.fields.plant    = orig.plant    || '';
+  bdata.fields.material = orig.material || '';
+  if (orig.loadTime) {
+    try {
+      const td = JSON.parse(bdata.fields.trucking || '{}');
+      td.loadTime = orig.loadTime;
+      bdata.fields.trucking = JSON.stringify(td);
+    } catch (e) {}
+  }
+  bdata.rainedOut = true;
+  delete bdata.rainoutConfirmed;
+  delete bdata.rainoutResult;
+  delete bdata.originalPlan;
+  delete bdata.altJobNum;
+  delete bdata.altJobName;
+  delete bdata.altGc;
+  delete bdata.altLocation;
+  saveSchedDataDirect();
+  renderSchedule();
+}
+
 function rainOutBlock(key, slot) {
   if (!isAdmin()) return;
 
@@ -2201,6 +2247,11 @@ function getSlotData(key, slot) {
   if (slot === 'top' || slot === 'bottom') {
     return schedData[key]?.[slot] || { type:'blank', fields:{} };
   }
+  if (slot === 'top_2nd' || slot === 'bottom_2nd') {
+    const parentSlot = slot.replace('_2nd', '');
+    const match = (schedData[key]?.extras || []).find(e => e && e.parentSlot === parentSlot);
+    return (match && match.data) || { type:'blank', fields:{} };
+  }
   const idx = parseInt(slot.replace('extra_',''));
   return schedData[key]?.extras?.[idx]?.data || { type:'blank', fields:{} };
 }
@@ -3220,6 +3271,7 @@ function renderExtraBlock(key, idx, ex, isLast) {
 
   const isSecondStop = !!ex.parentSlot;
   const rainoutBadge = isRainedOut ? '<span class="sched-rainedout-badge">🌧 Rain Out</span>' : '';
+  const altJobBadge = _roAltJobBadgeHtml(key, slot, bdata);
   const rainoutBtn = isAdmin() ? `<button class="sched-rainout-btn${isRainedOut?' is-rained-out':''}" onclick="rainOutModal('${key}','${slot}')" title="${isRainedOut?'Remove rain-out flag':'Mark as rained out'}">🌧${isRainedOut?' Rained Out':''}</button>` : '';
   return `
     <div class="sched-block sched-extra-block${isLast?' sched-block-bottom':''}${isSecondStop?' sched-second-stop':''}${isRainedOut?' rained-out':''}"
@@ -3230,12 +3282,12 @@ function renderExtraBlock(key, idx, ex, isLast) {
          ondrop="schedBlockDrop(event,'${key}','${slot}','${effectiveType}')">
       <button class="sched-extra-remove" onclick="removeExtraBlock('${key}',${idx})" title="Remove this card">✕</button>
       ${isSecondStop
-        ? ((rainoutBadge || rainoutBtn) ? `<div class="sched-block-header-row2" style="display:flex;align-items:center;gap:6px;justify-content:flex-end;">${rainoutBadge}${rainoutBtn}</div>` : '')
+        ? ((rainoutBadge || altJobBadge || rainoutBtn) ? `<div class="sched-block-header-row2" style="display:flex;align-items:center;gap:6px;justify-content:flex-end;">${rainoutBadge}${altJobBadge}${rainoutBtn}</div>` : '')
         : `
       <div class="sched-block-header">
         <div class="sched-block-header-row1">
           <span class="sched-foreman-name">${ex.foreman||'Extra Crew'}</span>
-          ${rainoutBadge}
+          ${rainoutBadge}${altJobBadge}
         </div>
         ${isAdmin() ? `<div class="sched-block-header-row2">${rainoutBtn}</div>` : ''}
       </div>`}
@@ -5600,6 +5652,7 @@ function renderSchedule() {
               <div class="sched-block-header-row1">
                 <span class="sched-foreman-name">${slot==='top'?(foremanRoster[0]||'Filipe Joaquim'):(foremanRoster[1]||'Mario Arruda')}</span>
                 ${isRainedOut ? '<span class="sched-rainedout-badge">🌧 Rain Out</span>' : ''}
+                ${_roAltJobBadgeHtml(key, slot, bdata)}
                 ${((schedData[key]?.extras)||[]).some(x=>x.parentSlot===slot) ? `<span style="background:#f59e0b;color:#000;border-radius:12px;padding:2px 10px;font-size:11px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:24px;white-space:nowrap;margin-left:4px;" onclick="event.stopPropagation();_toggleSecondStop('${key}','${slot}',event)">${_schedSecondStopOpen[key+'_'+slot] === false ? '▶' : '▼'} 2nd Stop Today</span>` : ''}
                 <span style="flex:1;"></span>
                 ${!lookaheadBlockout && isAdmin() ? `<button class="sched-rainout-btn${isRainedOut?' is-rained-out':''}" onclick="rainOutModal('${key}','${slot}')" title="${isRainedOut?'Remove rain-out flag':'Mark as rained out'}">🌧${isRainedOut?' Rained Out':''}</button>` : ''}
