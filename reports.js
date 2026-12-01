@@ -5453,6 +5453,36 @@ function _inv3RenderMonthGrid(monthKey, canEdit) {
 
 // ── Day block ─────────────────────────────────────────────────────────────────
 
+// Shared job # comparison for this flow — trim, string, leading-zero
+// tolerant. Same rule as the schedule card's lookupBacklogByJobNum().
+function _invNormJobNum(s) {
+  return (s == null ? '' : s.toString()).trim().toLowerCase().replace(/^0+/, '');
+}
+
+// Every scheduled job for a date, slot-aware (top, bottom, extra_N,
+// top_2nd/bottom_2nd) — unlike _invGetSchedFields()/_invAutoFillFromSchedule()
+// below, which only ever resolve ONE slot per date via a foreman-name
+// substring guess (first name match, else "filipe"->top else bottom), and so
+// can only ever find one of several jobs scheduled the same day (a second
+// stop or an extra crew). Reuses _crewConfirmGetScheduleBlocks() (index.html),
+// which already does this correctly for the rainout/verify flow.
+function _invScheduledJobsForDate(dateKey) {
+  var blocks = (typeof _crewConfirmGetScheduleBlocks === 'function') ? _crewConfirmGetScheduleBlocks(dateKey) : [];
+  return blocks
+    .filter(function(b) { return b.jobNumber || b.jobLocation; })
+    .map(function(b) {
+      return {
+        slot:      b.slot,
+        foreman:   b.foreman || '',
+        jobNo:     b.jobNumber || '',
+        jobName:   b.jobLocation || '',
+        gcName:    b.gcName || '',
+        supplier:  b.plantLocation || '',
+        rainedOut: !!b.rainedOut
+      };
+    });
+}
+
 function _invGetSchedFields(dateStr, foremanName) {
   var _sd = (typeof schedData !== 'undefined' ? schedData : {})[dateStr];
   if (!_sd) return null;
@@ -6526,11 +6556,107 @@ function _migrateSupplierNames() {
   }
 }
 
+// ── Job picker — shown by openInvoiceModal() when a new invoice's date has
+// more than one scheduled job (second stop, extra crews). Module-level state
+// (same pattern as _invModalBrkRows below) instead of embedding job data in
+// onclick attributes.
+var _invJobPickerJobs = [];
+var _invJobPickerDate = '';
+var _invJobPickerBase = null;
+
+function _invShowJobPicker(dateKey, basePrefill, jobs) {
+  document.getElementById('_invJobPickerOverlay')?.remove();
+  _invJobPickerJobs = jobs;
+  _invJobPickerDate = dateKey;
+  _invJobPickerBase = basePrefill || {};
+
+  var dateLabel = new Date(dateKey + 'T12:00:00').toLocaleDateString('en-US', { weekday:'short', month:'short', day:'numeric', year:'numeric' });
+
+  var withInvoice = {};
+  (invoiceList || []).forEach(function(inv) {
+    if (inv.dateOfWork !== dateKey) return;
+    var n = _invNormJobNum(inv.jobNo);
+    if (n) withInvoice[n] = true;
+  });
+  // Default to the first job that doesn't already have an invoice for this date.
+  var defaultIdx = jobs.findIndex(function(j) { var n = _invNormJobNum(j.jobNo); return !n || !withInvoice[n]; });
+
+  var rowsHtml = jobs.map(function(j, i) {
+    var n = _invNormJobNum(j.jobNo);
+    var already = !!(n && withInvoice[n]);
+    var isDefault = i === defaultIdx;
+    return '<div onclick="_invJobPickerChoose(' + i + ')" style="padding:10px 14px;border:1px solid ' + (isDefault ? '#4ade80' : 'var(--asphalt-light)') + ';border-radius:var(--radius);margin-bottom:8px;cursor:pointer;background:var(--asphalt);">'
+      + '<div style="font-family:\'DM Sans\',sans-serif;font-size:12px;font-weight:700;color:var(--white);">👷 ' + escHtml(j.foreman || '—') + (j.rainedOut ? ' 🌧' : '') + '</div>'
+      + '<div style="font-family:\'DM Mono\',monospace;font-size:10px;color:var(--stripe);margin-top:2px;">' + (j.jobNo ? '#' + escHtml(j.jobNo) + ' \xb7 ' : '') + escHtml(j.jobName || '—') + '</div>'
+      + (already ? '<div style="font-family:\'DM Mono\',monospace;font-size:9px;color:var(--concrete-dim);margin-top:2px;">Already has an invoice</div>' : '')
+      + '</div>';
+  }).join('');
+
+  var otherHtml = '<div onclick="_invJobPickerChoose(-1)" style="padding:10px 14px;border:1px dashed var(--asphalt-light);border-radius:var(--radius);cursor:pointer;color:var(--concrete-dim);font-family:\'DM Sans\',sans-serif;font-size:12px;">✎ Other / manual entry</div>';
+
+  var overlay = document.createElement('div');
+  overlay.id = '_invJobPickerOverlay';
+  overlay.className = 'inv-modal-overlay';
+  overlay.onclick = function(e) { if (e.target === overlay) overlay.remove(); };
+  overlay.innerHTML = '<div class="inv-modal" style="max-width:420px;">'
+    + '<div class="inv-modal-title">Which job is this invoice for?</div>'
+    + '<div style="font-family:\'DM Mono\',monospace;font-size:10px;color:var(--concrete-dim);margin-bottom:12px;">' + escHtml(dateLabel) + ' has more than one scheduled job.</div>'
+    + rowsHtml + otherHtml
+    + '</div>';
+  document.body.appendChild(overlay);
+}
+
+function _invJobPickerChoose(idx) {
+  document.getElementById('_invJobPickerOverlay')?.remove();
+  var base = _invJobPickerBase || {};
+  if (idx < 0) {
+    openInvoiceModal(null, { dateOfWork: _invJobPickerDate, foreman: base.foreman || '', _skipAutoSchedule: true });
+    return;
+  }
+  var j = _invJobPickerJobs[idx];
+  if (!j) return;
+  openInvoiceModal(null, {
+    dateOfWork: _invJobPickerDate,
+    foreman:    j.foreman,
+    jobNo:      j.jobNo,
+    jobName:    j.jobName,
+    gcName:     j.gcName,
+    supplier:   j.supplier,
+    _skipAutoSchedule: true
+  });
+}
+
 // ── Modal (initial creation only — all editing is inline on cards) ─────────────
 function openInvoiceModal(id, prefill) {
   var isEdit  = !!id;
   var inv     = isEdit ? invoiceList.find(function(i) { return i.id === id; }) : null;
   var p       = prefill || {};
+
+  // New invoice, date known, no job # supplied yet — always read live from
+  // the schedule for that date, independent of any existing invoice. This is
+  // what used to leave a SECOND invoice for an already-invoiced date blank:
+  // the first invoice's auto-stub happened to carry schedule data from when
+  // _inv3OnVerify() created it, but nothing here ever re-read the schedule
+  // for a brand new invoice that has no stub of its own to inherit from.
+  if (!isEdit && p.dateOfWork && !p.jobNo && !p._skipAutoSchedule) {
+    var _schedJobs = _invScheduledJobsForDate(p.dateOfWork);
+    if (_schedJobs.length > 1) {
+      _invShowJobPicker(p.dateOfWork, p, _schedJobs);
+      return;
+    }
+    if (_schedJobs.length === 1) {
+      var _sj = _schedJobs[0];
+      p = {
+        dateOfWork: p.dateOfWork,
+        foreman:    p.foreman || _sj.foreman,
+        jobNo:      _sj.jobNo,
+        jobName:    _sj.jobName,
+        gcName:     _sj.gcName,
+        supplier:   _sj.supplier
+      };
+    }
+  }
+
   var mixItems = (inv && inv.mixItems)
     ? inv.mixItems
     : (p.mixItems && p.mixItems.length ? p.mixItems : [{ mixType: '', mixPrice: '', itemTotal: '' }]);
