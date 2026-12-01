@@ -24,6 +24,10 @@
     --stripe: #f5c518; --concrete: #e8e4dc; --concrete-dim: #9b9488; --white: #f9f7f3;
     --red: #d94f3d; --green: #3d9e6a; --blue: #5ab4f5; --orange: #e8813a;
     --radius: 4px; --radius-lg: 8px;
+    /* Single rainout grey, used everywhere a card/chip/row shows "rained out" —
+       lighter of the two shades that used to exist (0.55 opacity composites
+       lighter against the dark page bg than the old 0.45). */
+    --rainout-bg: #4a4a4a; --rainout-opacity: 0.55;
   }
   body.light-mode {
     --asphalt: #F5F4F2; --asphalt-mid: #D5D2CE; --asphalt-light: #E8E6E3;
@@ -249,8 +253,13 @@
   .sched-rainout-btn.is-rained-out { background:rgba(120,120,120,0.15); border-color:rgba(150,150,150,0.5); color:#777; }
   .sched-queue-btn { padding:3px 6px; font-size:11px; border:1px solid rgba(255,255,255,0.15); border-radius:3px; background:rgba(255,255,255,0.06); color:rgba(255,255,255,0.5); cursor:pointer; transition:all 0.15s; flex-shrink:0; line-height:1; }
   .sched-queue-btn:hover { background:rgba(245,197,24,0.18); color:#f5c518; border-color:rgba(245,197,24,0.5); }
-  .sched-block.rained-out { background:#4a4a4a !important; filter:grayscale(1); opacity:0.45; }
-  .sched-block.rained-out [data-field="jobName"] { text-decoration:line-through; }
+  /* Shared rainout treatment — one grey for desktop blocks, the mobile monthly
+     calendar crew chip, and the mobile weekly row (see --rainout-bg/-opacity). */
+  .sched-block.rained-out, .sched-mob-cal-crew.crew-rained, .sched-mob-row.rained-out {
+    background:var(--rainout-bg) !important; filter:grayscale(1); opacity:var(--rainout-opacity) !important;
+  }
+  .sched-block.rained-out [data-field="jobName"],
+  .sched-mob-row.rained-out .sched-mob-row-chip { text-decoration:line-through; }
   .sched-rainedout-badge { display:inline-flex; align-items:center; background:rgba(120,120,120,0.25); border:1px solid rgba(150,150,150,0.5); color:#ddd; border-radius:10px; padding:2px 8px; font-family:'DM Mono',monospace; font-size:9px; font-weight:700; white-space:nowrap; flex-shrink:0; }
   /* Day note — fixed-height action bar, no textarea — square, sits between Filipe and Louie */
   .sched-day-note-wrap { position:relative; background:#f5c518; border-top:2px solid rgba(0,0,0,0.15); border-bottom:2px solid rgba(0,0,0,0.12); flex-shrink:0; height:var(--banner-h,28px); min-height:28px; display:flex; align-items:flex-start; justify-content:center; overflow:visible; padding:4px 6px; gap:4px; border-radius:0; margin:0; width:100%; box-sizing:border-box; }
@@ -1533,7 +1542,7 @@
   }
   .sched-mob-cal-crew:active { opacity:0.75; }
   .sched-mob-cal-crew.crew-blank { background:rgba(255,255,255,0.03); cursor:default; }
-  .sched-mob-cal-crew.crew-rained { text-decoration:line-through; opacity:0.55; }
+  .sched-mob-cal-crew.crew-rained { text-decoration:line-through; }
   .sched-mob-cal-crew-init {
     font-family:'DM Mono',monospace; font-size:8px; font-weight:800;
     color:rgba(255,255,255,0.85); flex-shrink:0; line-height:1;
@@ -1632,7 +1641,6 @@
     flex-shrink:0; min-width:36px; letter-spacing:0.5px;
   }
   .sched-mob-row-chip { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:600; color:var(--white); }
-  .sched-mob-row-rined { text-decoration:line-through; opacity:0.6; }
   .sched-mob-row-type  { font-family:'DM Mono',monospace; font-size:8px; flex-shrink:0; letter-spacing:0.5px; }
   .sched-mob-empty-day { font-family:'DM Mono',monospace; font-size:9px; color:rgba(155,148,136,0.3); padding:4px 10px; }
   /* ── Detail bottom sheet ── */
@@ -3665,7 +3673,7 @@ function _checkLocalStorageSize() {
 </script>
 <script src="/ui-components.js?v=3"></script>
 <script src="/slips.js?v=3"></script>
-<script src="/schedule.js?v=21"></script>
+<script src="/schedule.js?v=22"></script>
 <script src="/reports.js?v=9"></script>
 <script src="/mixslip-scanner.js?v=3"></script>
 <script>

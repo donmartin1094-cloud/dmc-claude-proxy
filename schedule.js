@@ -931,45 +931,58 @@ function _roRestoreOriginalPlan(key, slot) {
   renderSchedule();
 }
 
-function rainOutBlock(key, slot) {
-  if (!isAdmin()) return;
-
-  // getSlotData() resolves top/bottom/extra_N alike (extras live in
-  // schedData[key].extras[idx].data, not a direct schedData[key][slot]
-  // property) and returns a live reference, so mutating it here persists.
-  const cur = getSlotData(key, slot);
-
-  // ── Toggle OFF: remove rain-out flag ─────────────────────────────────
-  if (cur.rainedOut) {
-    if (!confirm('Remove rain-out flag? (Jobs will NOT shift back automatically.)')) return;
-    cur.rainedOut = false;
-    saveSchedDataDirect(); renderSchedule(); return;
+// Get a LIVE, writable reference to a slot's data object, auto-vivifying a
+// blank top/bottom slot (schedData[key][slot] is normally absent until a job
+// is set — getSlotData() returns a throwaway {type:'blank',fields:{}} for
+// that case, so writing rainedOut on it would be silently lost). Extras are
+// never auto-created here in practice — the multi-select popup only ever
+// marks extra_N slots that already exist as a crew row.
+function _roGetOrCreateSlotRef(key, slot) {
+  if (!schedData[key]) schedData[key] = {};
+  if (slot === 'top' || slot === 'bottom') {
+    if (!schedData[key][slot]) schedData[key][slot] = { type: 'blank', fields: {} };
+    return schedData[key][slot];
   }
-
-  if (!slotHasWork(key, slot)) {
-    alert('No job is scheduled on this block to rain out.');
-    return;
-  }
-
-  // ── Mark the block as rained out — this is the "Keep As-Is" choice in the
-  // rainout modal. It must do nothing else: no shifting, no touching any
-  // other date's schedData. Pushing jobs to the next open slot is a
-  // deliberately separate, explicit flow (_roOpenStep2 / _roExecutePush),
-  // reached only via the "Push Everything Back" button.
-  // ─────────────────────────────────────────────────────────────────────
-  cur.rainedOut = true;
-  saveSchedDataDirect();
-  renderSchedule();
-
-  const foreman = _roSlotForemanLabel(key, slot);
-  pushNotif('info', '🌧 Rained Out',
-    escHtml(foreman.split(' ')[0]) + '\'s block on ' + fmtScheduleDate(key) +
-    ' marked as rained out. Schedule left unchanged.',
-    null);
+  var idx = parseInt(slot.replace('extra_', ''), 10);
+  if (!schedData[key].extras) schedData[key].extras = [];
+  if (!schedData[key].extras[idx]) schedData[key].extras[idx] = { foreman: '', data: { type: 'blank', fields: {} } };
+  if (!schedData[key].extras[idx].data) schedData[key].extras[idx].data = { type: 'blank', fields: {} };
+  return schedData[key].extras[idx].data;
 }
 
-// ── Rainout Modal — smarter reschedule with open-slot preview ─────────────────
-var _roPending = null; // { key, slot, moves: [{name, from, to}] }
+// True when a slot object has no job type, no fields worth keeping, and no
+// other flags — used so un-raining a blank top/bottom slot leaves nothing
+// stored (no empty shell), matching how that slot looked before it was rained out.
+function _roSlotIsEmptyShell(obj) {
+  if (!obj) return true;
+  if (obj.type && obj.type !== 'blank') return false;
+  var extraKeys = Object.keys(obj).filter(function(k) { return k !== 'type' && k !== 'fields'; });
+  if (extraKeys.length) return false;
+  return !Object.values(obj.fields || {}).some(function(v) { return v && v.trim && v.trim(); });
+}
+
+// Mark a slot rained out. This is the "Keep As-Is" primitive — it must do
+// nothing else: no shifting, no touching any other date's schedData. Pushing
+// jobs to the next open slot is a deliberately separate, explicit flow
+// (_roOpenStep2 / _roExecutePush), reached only via "Push Everything Back".
+function _roMarkRainedOut(key, slot) {
+  _roGetOrCreateSlotRef(key, slot).rainedOut = true;
+}
+
+// Remove the rain-out flag. getSlotData() resolves top/bottom/extra_N alike
+// and returns a live reference when rainedOut is actually set (that can only
+// be true on a real stored object), so mutating it here persists.
+function _roUnmarkRainedOut(key, slot) {
+  var ref = getSlotData(key, slot);
+  if (!ref.rainedOut) return;
+  ref.rainedOut = false;
+  if ((slot === 'top' || slot === 'bottom') && _roSlotIsEmptyShell(ref) && schedData[key]) {
+    delete schedData[key][slot];
+  }
+}
+
+// ── Rainout Modal — multi-select day popup + smarter reschedule ──────────────
+var _roPending = null; // { key, slots: [slotId,...], moves: [{slot,name,from,to}] }
 
 function _roCalcMoves(key, slot) {
   // Collect today + every consecutive occupied workday that follows
@@ -994,30 +1007,141 @@ function _roCalcMoves(key, slot) {
   var moves = [];
   for (var mi = 0; mi < run.length; mi++) {
     var dest = (mi + 1 < run.length) ? run[mi + 1] : scan;
-    moves.push({ name: getBlockJobName(run[mi], slot), from: run[mi], to: dest });
+    moves.push({ slot: slot, name: getBlockJobName(run[mi], slot), from: run[mi], to: dest });
   }
   return moves;
 }
 
+// Every crew card scheduled for a day — top, bottom, each extra crew (and
+// each second stop, which is just an extra with a parentSlot) — for the
+// rainout multi-select popup. Uses the extras-aware getSlotData() throughout.
+function _roCollectDaySlots(key) {
+  var slotIds = ['top', 'bottom'];
+  var extras = (schedData[key] && schedData[key].extras) || [];
+  extras.forEach(function(ex, i) { slotIds.push('extra_' + i); });
+  return slotIds.map(function(s) {
+    var ex = s.indexOf('extra_') === 0 ? extras[parseInt(s.replace('extra_', ''), 10)] : null;
+    var bdata = getSlotData(key, s);
+    var fields = bdata.fields || {};
+    var jobLabel = [fields.jobNum ? '#' + fields.jobNum : '', fields.jobName || ''].filter(Boolean).join(' — ') || 'No job scheduled';
+    return {
+      slot: s,
+      isSecondStop: !!(ex && ex.parentSlot),
+      foreman: _roSlotForemanLabel(key, s),
+      jobLabel: jobLabel,
+      wasRained: !!bdata.rainedOut
+    };
+  });
+}
+
 function rainOutModal(key, slot) {
   if (!isAdmin()) return;
-  // If already rained out, toggle off via original function
-  var cur = getSlotData(key, slot);
-  if (cur.rainedOut) { rainOutBlock(key, slot); return; }
-  if (!slotHasWork(key, slot)) {
-    alert('No job is scheduled on this block to rain out.');
+  _roOpenSelectPopup(key, slot);
+}
+
+function _roToggleAllRows(checked) {
+  document.querySelectorAll('._roRowChk').forEach(function(c) { c.checked = checked; });
+}
+
+function _roOpenSelectPopup(key, pressedSlot) {
+  var rows = _roCollectDaySlots(key);
+  document.getElementById('_rainoutModal')?.remove();
+  var modal = document.createElement('div');
+  modal.id = '_rainoutModal';
+  modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.72);z-index:9800;display:flex;align-items:center;justify-content:center;padding:24px;';
+  var rowsHtml = rows.map(function(r) {
+    var checked = (r.slot === pressedSlot) || r.wasRained;
+    var label = r.isSecondStop ? (r.foreman + ' (2nd Stop)') : r.foreman;
+    var badge = r.wasRained ? '<span class="sched-rainedout-badge" style="margin-left:6px;flex-shrink:0;">🌧 Rained Out</span>' : '';
+    return `<label style="display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 6px;border-bottom:1px solid var(--asphalt-light);cursor:pointer;">
+      <input type="checkbox" class="_roRowChk" data-slot="${r.slot}" ${checked ? 'checked' : ''} style="width:18px;height:18px;flex-shrink:0;">
+      <span style="flex:1;min-width:0;overflow:hidden;">
+        <span style="display:block;font-family:'DM Sans',sans-serif;font-size:13px;font-weight:700;color:var(--white);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(label)}</span>
+        <span style="display:block;font-family:'DM Mono',monospace;font-size:9.5px;color:var(--concrete-dim);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(r.jobLabel)}</span>
+      </span>
+      ${badge}
+    </label>`;
+  }).join('');
+  modal.innerHTML = `
+    <div style="background:var(--asphalt-mid);border:1px solid var(--asphalt-light);border-radius:var(--radius-lg);padding:24px;max-width:480px;width:95vw;max-height:80vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,0.8);display:flex;flex-direction:column;gap:12px;box-sizing:border-box;">
+      <div style="font-family:'Bebas Neue',sans-serif;font-size:21px;letter-spacing:1.5px;color:#6a9fe0;">🌧 Rain Out — Select Crews</div>
+      <div style="font-family:'DM Mono',monospace;font-size:10px;color:var(--concrete-dim);">${escHtml(fmtScheduleDate(key))}</div>
+      <div style="display:flex;gap:8px;">
+        <button onclick="_roToggleAllRows(true)" style="flex:1;min-height:36px;background:rgba(80,130,220,0.1);border:1px solid rgba(80,130,220,0.35);border-radius:var(--radius);color:#6a9fe0;font-family:'DM Sans',sans-serif;font-size:11px;font-weight:700;cursor:pointer;">Select All</button>
+        <button onclick="_roToggleAllRows(false)" style="flex:1;min-height:36px;background:rgba(155,148,136,0.08);border:1px solid rgba(155,148,136,0.3);border-radius:var(--radius);color:#9b9488;font-family:'DM Sans',sans-serif;font-size:11px;font-weight:700;cursor:pointer;">Clear</button>
+      </div>
+      <div style="border:1px solid var(--asphalt-light);border-radius:var(--radius);max-height:50vh;overflow-y:auto;">${rowsHtml}</div>
+      <button onclick="_roApplySelectPopup('${key}')"
+        style="width:100%;min-height:48px;padding:12px 16px;background:rgba(80,130,220,0.18);border:2px solid rgba(80,130,220,0.55);border-radius:var(--radius-lg);color:#6a9fe0;font-family:'DM Sans',sans-serif;font-size:14px;font-weight:800;cursor:pointer;">
+        Apply Rainout
+      </button>
+      <button onclick="document.getElementById('_rainoutModal')?.remove();"
+        style="width:100%;min-height:44px;padding:10px 16px;background:none;border:1px solid var(--asphalt-light);border-radius:var(--radius-lg);color:var(--concrete-dim);font-family:'DM Mono',monospace;font-size:11px;cursor:pointer;">
+        Cancel
+      </button>
+    </div>`;
+  document.body.appendChild(modal);
+  modal.addEventListener('click', function(e) { if (e.target === modal) modal.remove(); });
+}
+
+function _roApplySelectPopup(key) {
+  var rows = _roCollectDaySlots(key);
+  var checkedSlots = Array.from(document.querySelectorAll('._roRowChk'))
+    .filter(function(c) { return c.checked; })
+    .map(function(c) { return c.getAttribute('data-slot'); });
+  var toApply  = rows.filter(function(r) { return checkedSlots.indexOf(r.slot) !== -1; });
+  var toUnrain = rows.filter(function(r) { return r.wasRained && checkedSlots.indexOf(r.slot) === -1; });
+
+  if (!toApply.length && !toUnrain.length) {
+    document.getElementById('_rainoutModal')?.remove();
     return;
   }
-  _roPending = { key: key, slot: slot, moves: _roCalcMoves(key, slot) };
+
+  if (toUnrain.length) {
+    var names = toUnrain.map(function(r) { return r.foreman.split(' ')[0]; }).join(', ');
+    if (!confirm('Remove rain-out flag for ' + names + '? (Jobs will NOT shift back automatically.)')) return;
+    toUnrain.forEach(function(r) { _roUnmarkRainedOut(key, r.slot); });
+  }
+
+  document.getElementById('_rainoutModal')?.remove();
+
+  if (!toApply.length) {
+    saveSchedDataDirect();
+    renderSchedule();
+    return;
+  }
+
+  _roPending = {
+    key: key,
+    slots: toApply.map(function(r) { return r.slot; }),
+    moves: [].concat.apply([], toApply.map(function(r) { return _roCalcMoves(key, r.slot); }))
+  };
+  if (toUnrain.length) saveSchedDataDirect(); // persist the un-rains now; step1/Keep As-Is/push save again on top
   _roOpenStep1();
+}
+
+function _roKeepAsIs() {
+  if (!_roPending) return;
+  var key   = _roPending.key;
+  var slots = _roPending.slots;
+  slots.forEach(function(s) { _roMarkRainedOut(key, s); });
+  saveSchedDataDirect();
+  renderSchedule();
+  document.getElementById('_rainoutModal')?.remove();
+  var foremanLabel = slots.map(function(s) { return _roSlotForemanLabel(key, s).split(' ')[0]; }).join(', ');
+  pushNotif('info', '🌧 Rained Out',
+    escHtml(foremanLabel) + (slots.length !== 1 ? '\'s blocks' : '\'s block') + ' on ' + fmtScheduleDate(key) +
+    ' marked as rained out. Schedule left unchanged.',
+    null);
+  _roPending = null;
 }
 
 function _roOpenStep1() {
   if (!_roPending) return;
   var key   = _roPending.key;
-  var slot  = _roPending.slot;
+  var slots = _roPending.slots;
   var moves = _roPending.moves;
-  var foreman = _roSlotForemanLabel(key, slot);
+  var foremanLabel = slots.map(function(s) { return _roSlotForemanLabel(key, s).split(' ')[0]; }).join(', ');
   document.getElementById('_rainoutModal')?.remove();
   var modal = document.createElement('div');
   modal.id = '_rainoutModal';
@@ -1025,18 +1149,18 @@ function _roOpenStep1() {
   modal.innerHTML = `
     <div style="background:var(--asphalt-mid);border:1px solid var(--asphalt-light);border-radius:var(--radius-lg);padding:28px;max-width:480px;width:90vw;max-height:80vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,0.8);display:flex;flex-direction:column;gap:14px;">
       <div style="font-family:'Bebas Neue',sans-serif;font-size:21px;letter-spacing:1.5px;color:#6a9fe0;">🌧 Rainout — What should happen to today's jobs?</div>
-      <div style="font-family:'DM Mono',monospace;font-size:10px;color:var(--concrete-dim);">${escHtml(foreman)} · ${escHtml(fmtScheduleDate(key))}</div>
+      <div style="font-family:'DM Mono',monospace;font-size:10px;color:var(--concrete-dim);">${escHtml(foremanLabel)} · ${escHtml(fmtScheduleDate(key))}</div>
       <button onclick="_roOpenStep2()"
         style="width:100%;min-height:48px;padding:14px 16px;background:rgba(80,130,220,0.12);border:2px solid rgba(80,130,220,0.45);border-radius:var(--radius-lg);color:#6a9fe0;font-family:'DM Sans',sans-serif;font-size:14px;font-weight:800;cursor:pointer;text-align:left;display:flex;flex-direction:column;gap:3px;">
         <span>📅 Push Everything Back</span>
         <span style="font-family:'DM Mono',monospace;font-size:9.5px;font-weight:400;color:rgba(106,159,224,0.7);">Find next open slot for ${moves.length} job${moves.length !== 1 ? 's' : ''} — preview before confirming</span>
       </button>
-      <button onclick="rainOutBlock('${key}','${slot}');document.getElementById('_rainoutModal')?.remove();"
+      <button onclick="_roKeepAsIs()"
         style="width:100%;min-height:48px;padding:14px 16px;background:rgba(155,148,136,0.08);border:2px solid rgba(155,148,136,0.3);border-radius:var(--radius-lg);color:#9b9488;font-family:'DM Sans',sans-serif;font-size:14px;font-weight:800;cursor:pointer;text-align:left;display:flex;flex-direction:column;gap:3px;">
         <span>✋ Keep As-Is</span>
         <span style="font-family:'DM Mono',monospace;font-size:9.5px;font-weight:400;color:rgba(155,148,136,0.6);">Mark rained out, cascade all following jobs +1 workday</span>
       </button>
-      <button onclick="document.getElementById('_rainoutModal')?.remove();"
+      <button onclick="_roPending=null;document.getElementById('_rainoutModal')?.remove();"
         style="width:100%;min-height:48px;padding:10px 16px;background:none;border:1px solid var(--asphalt-light);border-radius:var(--radius-lg);color:var(--concrete-dim);font-family:'DM Mono',monospace;font-size:11px;cursor:pointer;">
         Cancel
       </button>
@@ -1063,7 +1187,7 @@ function _roOpenStep2() {
       <div style="font-family:'Bebas Neue',sans-serif;font-size:20px;letter-spacing:1.5px;color:#6a9fe0;">📅 Confirm Schedule Push</div>
       <div style="font-family:'DM Mono',monospace;font-size:9.5px;color:var(--concrete-dim);">Each job moves to its next available open slot:</div>
       <div style="border:1px solid var(--asphalt-light);border-radius:var(--radius-lg);padding:10px 14px;background:rgba(0,0,0,0.2);">
-        ${previewRows}
+        ${previewRows || '<div style="font-family:\'DM Mono\',monospace;font-size:10px;color:var(--concrete-dim);padding:4px 0;">No jobs to push — blank blocks will just be marked rained out.</div>'}
       </div>
       <button onclick="_roExecutePush()"
         style="width:100%;min-height:48px;padding:12px 16px;background:rgba(80,130,220,0.18);border:2px solid rgba(80,130,220,0.55);border-radius:var(--radius-lg);color:#6a9fe0;font-family:'DM Sans',sans-serif;font-size:14px;font-weight:800;cursor:pointer;">
@@ -1081,28 +1205,35 @@ function _roOpenStep2() {
 function _roExecutePush() {
   if (!_roPending) return;
   var key   = _roPending.key;
-  var slot  = _roPending.slot;
+  var slots = _roPending.slots;
   var moves = _roPending.moves;
   // Process in reverse so later-source jobs are placed first,
   // preventing any accidental overwrite of a not-yet-moved block.
   for (var ei = moves.length - 1; ei >= 0; ei--) {
     var m = moves[ei];
-    var src = (schedData[m.from] && schedData[m.from][slot])
-      ? JSON.parse(JSON.stringify(schedData[m.from][slot]))
+    var mSlot = m.slot;
+    var src = (schedData[m.from] && schedData[m.from][mSlot])
+      ? JSON.parse(JSON.stringify(schedData[m.from][mSlot]))
       : { type: 'blank', fields: {} };
     src.rainedOut = false;
     if (!schedData[m.to]) schedData[m.to] = {};
-    schedData[m.to][slot] = src;
+    schedData[m.to][mSlot] = src;
     // Clear source slot (all moved-from dates become blank)
     if (!schedData[m.from]) schedData[m.from] = {};
-    schedData[m.from][slot] = { type: 'blank', fields: {} };
+    schedData[m.from][mSlot] = { type: 'blank', fields: {} };
   }
+  // A checked slot with no job today has no move above (_roCalcMoves returns
+  // [] for it) — it still needs the rainedOut flag set, same as Keep As-Is.
+  slots.forEach(function(s) {
+    var hadMoveToday = moves.some(function(m) { return m.slot === s && m.from === key; });
+    if (!hadMoveToday) _roMarkRainedOut(key, s);
+  });
   saveSchedDataDirect();
   renderSchedule();
   document.getElementById('_rainoutModal')?.remove();
-  var foreman = _roSlotForemanLabel(key, slot);
+  var foremanLabel = slots.map(function(s) { return _roSlotForemanLabel(key, s).split(' ')[0]; }).join(', ');
   pushNotif('success', '🌧 Rainout — Schedule Pushed',
-    escHtml(foreman.split(' ')[0]) + '\'s ' + moves.length + ' job' + (moves.length !== 1 ? 's' : '') +
+    escHtml(foremanLabel) + '\'s ' + moves.length + ' job' + (moves.length !== 1 ? 's' : '') +
     ' moved to next available open slots.',
     null);
   _roPending = null;
@@ -5639,8 +5770,11 @@ function renderSchedule() {
         }
 
         const isRainedOut = !!bdata.rainedOut;
-        const finalBg = lookaheadBlockout ? (isHoliday || isWeekend ? '#e8d5f5' : '#ffffff') : isRainedOut ? '#4a4a4a' : isAfterNight ? '#5a5a5a' : blockBg;
-        const finalFc = lookaheadBlockout ? '#000000' : isRainedOut ? '#aaaaaa' : isAfterNight ? '#cccccc' : fc;
+        // Rainout greying is handled entirely by the shared .rained-out CSS class
+        // (background/opacity/grayscale filter) so it looks identical everywhere —
+        // this block's own background/text color stay at their normal values.
+        const finalBg = lookaheadBlockout ? (isHoliday || isWeekend ? '#e8d5f5' : '#ffffff') : isAfterNight ? '#5a5a5a' : blockBg;
+        const finalFc = lookaheadBlockout ? '#000000' : isAfterNight ? '#cccccc' : fc;
         const serviceOutline = lookaheadHighlight ? 'outline:3px solid #f5c518;outline-offset:-3px;' : '';
 
         return `
@@ -5811,10 +5945,10 @@ function renderSchedule() {
           jobTitle ? escHtml(jobTitle) : (hasJob ? '' : '—')
         ].filter(Boolean).join(' · ');
         if (!hasJob && isWknd) return '';
-        return `<div class="sched-mob-row" onclick="openMobBlockDetail('${key}','${slot}')"
+        return `<div class="sched-mob-row${isRained?' rained-out':''}" onclick="openMobBlockDetail('${key}','${slot}')"
             style="border-left:3px solid ${hasJob ? btype.color : 'var(--asphalt-light)'};${!hasJob?'opacity:0.4;':''}">
           <span class="sched-mob-foreman-label">${escHtml(foreman.split(' ')[0])}</span>
-          <span class="sched-mob-row-chip ${isRained?'sched-mob-row-rined':''}">
+          <span class="sched-mob-row-chip">
             ${isRained ? '🌧 ' : ''}${chipText || '—'}
           </span>
           <span class="sched-mob-row-type" style="color:${hasJob ? btype.color : 'var(--concrete-dim)'};">${hasJob ? (btype.label.replace(' Work','')) : ''}</span>
@@ -5896,12 +6030,12 @@ function renderSchedule() {
       const isRained = !!bdata.rainedOut;
       const initials = _fmInit(foreman);
 
-      // Determine background color
+      // Determine background color — rainout greying is handled entirely by the
+      // shared .crew-rained CSS class (background/opacity/grayscale filter), so
+      // it matches every other rained-out card regardless of this cell's type.
       let bg;
       if (effectiveType === 'blank' || (!hasJob && effectiveType === 'blank')) {
         bg = 'transparent';
-      } else if (isRained) {
-        bg = '#4a4a4a';
       } else {
         bg = btype.color;
       }
@@ -5911,8 +6045,9 @@ function renderSchedule() {
       const rainCls  = isRained ? ' crew-rained' : '';
 
       if (!hasJob && effectiveType === 'blank') {
-        // Empty slot — still show initials dimmed, tappable for move-mode target
-        return `<div class="sched-mob-cal-crew${blankCls}" data-key="${key}" data-slot="${slot}"
+        // Empty slot — still show initials dimmed, tappable for move-mode target.
+        // A blank slot can still be rained out (rainCls), which must still grey it.
+        return `<div class="sched-mob-cal-crew${blankCls}${rainCls}" data-key="${key}" data-slot="${slot}"
           style="background:${bg};"
           onclick="_mobCalCrewTap('${key}','${slot}')"
           oncontextmenu="event.preventDefault()">
