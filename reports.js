@@ -4073,7 +4073,6 @@ var _invEditMode = {}; // keyed by invoice ID — true when edit mode active
 var inv3View        = null; // 'calendar' | 'list'
 var inv3ActiveMonth = null; // 'YYYY-MM' | 'Q1-YYYY'
 var _inv3SupplierFilter = null; // { type:'parent'|'plant', name } — session-only, not persisted
-var _inv3SummaryScope = 'month'; // 'month' | 'year' — summary panel scope, session-only, not persisted
 
 // ── Format helpers ────────────────────────────────────────────────────────────
 function invFmt(n) {
@@ -5369,14 +5368,6 @@ function _inv3BlockRecordsForTab(tab) {
   return out;
 }
 
-// All records for a full calendar year (Jan–Dec) — the summary panel's
-// optional "Year" scope.
-function _inv3BlockRecordsForYear(yr) {
-  var out = [];
-  for (var m = 1; m <= 12; m++) out = out.concat(_inv3MonthBlockRecords(yr + '-' + String(m).padStart(2, '0')));
-  return out;
-}
-
 // Classifies one record for the summary panel:
 //  - 'stub'     no invoice yet, or an auto-generated placeholder with
 //               nothing billed — the same rule _inv3DayBlock() uses to
@@ -5445,15 +5436,8 @@ function _inv3SupplierSummaryData(records) {
   return out;
 }
 
-function _inv3SetSummaryScope(scope) {
-  _inv3SummaryScope = scope;
-  renderInvoiceTracker();
-}
-
 // Count of calendar blocks the active supplier filter currently highlights,
-// scoped to the active month tab (the same scope the calendar itself
-// renders, regardless of the summary panel's own Month/Year toggle) — shown
-// next to the "Clear Filter" chip.
+// scoped to the active month tab — shown next to the "Clear Filter" chip.
 function _inv3HighlightedCount() {
   if (!_inv3SupplierFilter) return 0;
   var records = _inv3BlockRecordsForTab(inv3ActiveMonth);
@@ -5465,69 +5449,45 @@ function _inv3HighlightedCount() {
   return n;
 }
 
-function _inv3SupplierSummaryPanelHtml() {
-  var records = _inv3SummaryScope === 'year' ? _inv3BlockRecordsForYear(_inv3ActiveYear()) : _inv3BlockRecordsForTab(inv3ActiveMonth);
-  var data = _inv3SupplierSummaryData(records);
-  var outstanding = data.billed - data.approvedAmt;
-
-  var _onStyle  = 'background:rgba(167,139,250,0.25);border:1px solid #a78bfa;color:#a78bfa;';
-  var _offStyle = 'background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);color:var(--concrete-dim);';
-  var _scopeToggle = '<div class="inv3-summary-scope">'
-    + '<button onclick="_inv3SetSummaryScope(\'month\')" style="'+(_inv3SummaryScope==='month'?_onStyle:_offStyle)+'">Month</button>'
-    + '<button onclick="_inv3SetSummaryScope(\'year\')" style="'+(_inv3SummaryScope==='year'?_onStyle:_offStyle)+'">Year</button>'
-    + '</div>';
-
-  var _filterLabel = _inv3SupplierFilter ? (' \xb7 ' + escHtml(_inv3SupplierFilter.name)) : '';
-
-  var _stat = function(lbl, val, color) {
-    return '<div class="inv3-summary-stat"><span class="inv3-summary-stat-lbl">'+lbl+'</span><span class="inv3-summary-stat-val" style="color:'+color+';">'+val+'</span></div>';
-  };
-  var _totalsHtml = '<div class="inv3-summary-stats">'
-    + _stat('Total', data.total, 'var(--white)')
-    + _stat('Partial', data.partial, '#f59e0b')
-    + _stat('Approved', data.approved, '#7ecb8f')
-    + _stat('Pending', data.pending, 'var(--concrete-dim)')
-    + '</div>'
-    + '<div class="inv3-summary-costs">'
-      + '<span>Billed <b style="color:#f59e0b;">'+invFmt(data.billed)+'</b></span>'
-      + '<span>Approved <b style="color:#7ecb8f;">'+invFmt(data.approvedAmt)+'</b></span>'
-      + '<span>Outstanding <b style="color:var(--white);">'+invFmt(outstanding)+'</b></span>'
-    + '</div>';
-
-  // Table rows — parents, or (when a parent is selected) that parent's plants
-  var _rowsHtml = '';
-  var _showingPlants = _inv3SupplierFilter && _inv3SupplierFilter.type === 'parent' && data.parents[_inv3SupplierFilter.name];
-  if (_showingPlants) {
-    var _supCanon = _buildSupplierCanonicalMap();
-    var _plants = data.parents[_inv3SupplierFilter.name].plants;
-    var _pNormKeys = Object.keys(_plants).sort(function(a,b){ return _plants[b].count - _plants[a].count; });
-    _rowsHtml = _pNormKeys.map(function(norm) {
-      var row = _plants[norm];
-      var label = _supCanon[norm] || norm;
-      var sel = _inv3SupplierFilter.type === 'plant' && _normalizeSupplierName(_inv3SupplierFilter.name) === norm;
-      return '<tr class="'+(sel?'sel':'')+'" onclick="_inv3FilterSupplier(\''+escHtml(label)+'\',\'plant\')">'
-        + '<td>'+escHtml(label)+'</td><td>'+row.count+'</td><td class="inv3-summary-col-narrow">'+row.partial+'</td><td class="inv3-summary-col-narrow">'+row.approved+'</td>'
-        + '<td>'+invFmt(row.billed)+'</td><td>'+invFmt(row.approvedAmt)+'</td></tr>';
-    }).join('');
-  } else {
-    var _parentKeys2 = Object.keys(data.parents).sort(function(a,b){ return data.parents[b].count - data.parents[a].count; });
-    _rowsHtml = _parentKeys2.map(function(parent) {
-      var row = data.parents[parent];
-      var sel = _inv3SupplierFilter && _inv3SupplierFilter.type === 'parent' && _inv3SupplierFilter.name === parent;
-      return '<tr class="'+(sel?'sel':'')+'" onclick="_inv3FilterSupplier(\''+escHtml(parent)+'\',\'parent\')">'
-        + '<td>'+escHtml(parent)+'</td><td>'+row.count+'</td><td class="inv3-summary-col-narrow">'+row.partial+'</td><td class="inv3-summary-col-narrow">'+row.approved+'</td>'
-        + '<td>'+invFmt(row.billed)+'</td><td>'+invFmt(row.approvedAmt)+'</td></tr>';
-    }).join('');
+// Single-supplier approval progress for whichever chip is currently
+// selected — a parent supplier, or a plant drilled into under one. Nothing
+// selected -> a muted hint instead (kept in the same slot so the row's
+// height doesn't jump when a filter is set/cleared). Total includes grey
+// stubs (same _inv3MonthBlockRecords()/_inv3SupplierSummaryData() pipeline
+// the old table used) since a stub is still a block that needs an invoice.
+function _inv3SupplierProgressHtml() {
+  if (!_inv3SupplierFilter) {
+    return '<div class="inv3-supplier-progress inv3-supplier-progress-empty">Select a supplier to see progress</div>';
   }
+  var data = _inv3SupplierSummaryData(_inv3BlockRecordsForTab(inv3ActiveMonth));
 
-  var _tableHtml = _rowsHtml
-    ? '<div class="inv3-summary-table-wrap"><table class="inv3-summary-table"><thead><tr><th>Supplier</th><th>Inv</th><th class="inv3-summary-col-narrow">Part.</th><th class="inv3-summary-col-narrow">Appvd</th><th>Billed</th><th>Appvd $</th></tr></thead><tbody>'+_rowsHtml+'</tbody></table></div>'
-    : '<div class="inv3-summary-empty">No suppliers recorded'+_filterLabel+'.</div>';
+  var row;
+  if (_inv3SupplierFilter.type === 'plant') {
+    var parent = _inv3ParentSupplier(_inv3SupplierFilter.name);
+    var norm = _normalizeSupplierName(_inv3SupplierFilter.name);
+    row = data.parents[parent] && data.parents[parent].plants[norm];
+  } else {
+    row = data.parents[_inv3SupplierFilter.name];
+  }
+  row = row || { count:0, partial:0, approved:0, billed:0, approvedAmt:0 };
 
-  return '<div class="inv3-supplier-summary">'
-    + '<div class="inv3-summary-hdr"><span class="inv3-summary-title">Supplier Summary'+_filterLabel+'</span>'+_scopeToggle+'</div>'
-    + _totalsHtml
-    + _tableHtml
+  var pct = row.count > 0 ? Math.round(row.approved / row.count * 100) : 0;
+  var isFull = row.count > 0 && row.approved === row.count;
+  var outstanding = row.billed - row.approvedAmt;
+
+  var barHtml = '<div class="inv3-progress-bar">'
+    + '<div class="inv3-progress-track"><div class="inv3-progress-fill" style="width:'+pct+'%;"></div></div>'
+    + '<span class="inv3-progress-pct">'+pct+'%'+(isFull ? ' ✓' : '')+'</span>'
+    + '</div>';
+
+  var partialHtml = row.partial > 0 ? '<span class="inv3-progress-partial">'+row.partial+' partial</span>' : '';
+
+  return '<div class="inv3-supplier-progress">'
+    + barHtml
+    + '<span class="inv3-progress-tally">'+row.approved+' of '+row.count+' approved</span>'
+    + '<span class="inv3-progress-dollars">'+invFmt(row.approvedAmt)+' / '+invFmt(row.billed)+'</span>'
+    + '<span class="inv3-progress-outstanding">'+invFmt(outstanding)+' outstanding</span>'
+    + partialHtml
     + '</div>';
 }
 
@@ -5558,7 +5518,7 @@ function _inv3KpiBar() {
     _plantCounts[_parent][_norm] = (_plantCounts[_parent][_norm] || 0) + 1;
   });
   var _parentKeys = Object.keys(_parentCounts).sort(function(a,b){ return _parentCounts[b]-_parentCounts[a]; });
-  var _supBarHtml = '';
+  var _supRowHtml = '';
   if (_parentKeys.length) {
     var _supCanon = _buildSupplierCanonicalMap();
     var _chips = _parentKeys.map(function(parent) {
@@ -5567,7 +5527,7 @@ function _inv3KpiBar() {
       var _style = _sel
         ? 'background:rgba(167,139,250,0.25);border:1px solid #a78bfa;border-radius:12px;padding:2px 10px;font-size:10px;font-family:\'DM Mono\',monospace;color:#a78bfa;white-space:nowrap;cursor:pointer;'
         : 'background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:12px;padding:2px 10px;font-size:10px;font-family:\'DM Mono\',monospace;color:var(--concrete-dim);white-space:nowrap;cursor:pointer;';
-      return '<span onclick="_inv3FilterSupplier(\''+escHtml(parent)+'\',\'parent\')" style="'+_style+'">'+escHtml(parent)+' \xb7 '+_n+' invoice'+(_n!==1?'s':'')+'</span>';
+      return '<span class="inv3-chip" onclick="_inv3FilterSupplier(\''+escHtml(parent)+'\',\'parent\')" style="'+_style+'">'+escHtml(parent)+' \xb7 '+_n+' invoice'+(_n!==1?'s':'')+'</span>';
     }).join('');
 
     // Level 2 — plant breakdown for the currently-selected parent, if any
@@ -5582,19 +5542,26 @@ function _inv3KpiBar() {
         var _style = _sel
           ? 'background:rgba(167,139,250,0.25);border:1px solid #a78bfa;border-radius:10px;padding:2px 8px;font-size:9px;font-family:\'DM Mono\',monospace;color:#a78bfa;white-space:nowrap;cursor:pointer;'
           : 'background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:2px 8px;font-size:9px;font-family:\'DM Mono\',monospace;color:var(--concrete-dim);white-space:nowrap;cursor:pointer;';
-        return '<span onclick="event.stopPropagation();_inv3FilterSupplier(\''+escHtml(_label)+'\',\'plant\')" style="'+_style+'">'+escHtml(_label)+' \xb7 '+_n+'</span>';
+        return '<span class="inv3-chip" onclick="event.stopPropagation();_inv3FilterSupplier(\''+escHtml(_label)+'\',\'plant\')" style="'+_style+'">'+escHtml(_label)+' \xb7 '+_n+'</span>';
       }).join('');
-      _plantHtml = '<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;margin-left:16px;">'+_pChips+'</div>';
+      _plantHtml = '<div class="inv3-supplier-plant-row">'+_pChips+'</div>';
     }
 
     var _clearBtn = _inv3SupplierFilter
-      ? '<span onclick="_inv3ClearSupplierFilter()" style="background:none;border:1px solid rgba(217,79,61,0.4);border-radius:12px;padding:2px 10px;font-size:10px;font-family:\'DM Mono\',monospace;color:#d94f3d;white-space:nowrap;cursor:pointer;">✕ Clear Filter</span>'
+      ? '<span class="inv3-chip" onclick="_inv3ClearSupplierFilter()" style="background:none;border:1px solid rgba(217,79,61,0.4);border-radius:12px;padding:2px 10px;font-size:10px;font-family:\'DM Mono\',monospace;color:#d94f3d;white-space:nowrap;cursor:pointer;">✕ Clear Filter</span>'
         + '<span style="font-family:\'DM Mono\',monospace;font-size:9px;color:#a78bfa;white-space:nowrap;">'+_inv3HighlightedCount()+' highlighted</span>'
       : '';
 
-    _supBarHtml = '<div style="font-family:\'DM Mono\',monospace;font-size:9px;text-transform:uppercase;letter-spacing:0.5px;color:var(--concrete-dim);margin-top:10px;">By Supplier:</div>'
-      + '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center;">'+_chips+_clearBtn+'</div>'
-      + _plantHtml;
+    var _chipsMainHtml = '<span style="font-family:\'DM Mono\',monospace;font-size:9px;text-transform:uppercase;letter-spacing:0.5px;color:var(--concrete-dim);white-space:nowrap;">By Supplier:</span>'
+      + _chips + _clearBtn;
+
+    _supRowHtml = '<div class="inv3-supplier-row">'
+      + '<div class="inv3-supplier-chips">'
+        + '<div class="inv3-supplier-chips-main">'+_chipsMainHtml+'</div>'
+        + _plantHtml
+      + '</div>'
+      + _inv3SupplierProgressHtml()
+    + '</div>';
   }
 
   return '<div class="inv3-kpi-bar">'
@@ -5602,10 +5569,7 @@ function _inv3KpiBar() {
     + '<div class="inv3-kpi-item"><span class="inv3-kpi-lbl">Total Approved</span><span class="inv3-kpi-val green">'+invFmt(totalApproved)+'</span></div>'
     + '<div class="inv3-kpi-item"><span class="inv3-kpi-lbl">Pending</span><span class="inv3-kpi-val dim">'+pendingCount+'</span></div>'
     + '</div>'
-    + '<div class="inv3-supplier-section">'
-      + '<div class="inv3-supplier-chips-col">'+_supBarHtml+'</div>'
-      + _inv3SupplierSummaryPanelHtml()
-    + '</div>';
+    + _supRowHtml;
 }
 
 // ── View toggle bar ──────────────────────────────────────────────────────────

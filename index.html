@@ -2330,28 +2330,22 @@
   .inv3-kpi-val.yellow { color:#f59e0b; }
   .inv3-kpi-val.green  { color:#7ecb8f; }
   .inv3-kpi-val.dim    { color:var(--concrete-dim); }
-  /* Supplier chips (left) + new summary panel (right) */
-  .inv3-supplier-section { display:flex; align-items:flex-start; gap:20px; padding:0 20px 10px; background:var(--asphalt); border-bottom:1px solid var(--asphalt-light); flex-shrink:0; }
-  .inv3-supplier-chips-col { flex:1 1 auto; min-width:0; }
-  .inv3-supplier-summary { flex:1 1 320px; min-width:260px; max-width:480px; background:var(--asphalt-mid); border:1px solid var(--asphalt-light); border-radius:var(--radius-lg); padding:10px 14px; margin-top:10px; }
-  .inv3-summary-hdr { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
-  .inv3-summary-title { font-family:'DM Mono',monospace; font-size:9px; text-transform:uppercase; letter-spacing:0.5px; color:var(--concrete-dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .inv3-summary-scope { display:flex; gap:4px; flex-shrink:0; }
-  .inv3-summary-scope button { padding:3px 10px; border-radius:10px; font-family:'DM Mono',monospace; font-size:9px; font-weight:700; cursor:pointer; min-height:26px; transition:all 0.15s; }
-  .inv3-summary-stats { display:flex; flex-wrap:wrap; gap:16px; margin-bottom:8px; }
-  .inv3-summary-stat { display:flex; flex-direction:column; gap:1px; }
-  .inv3-summary-stat-lbl { font-family:'DM Mono',monospace; font-size:8px; letter-spacing:1px; text-transform:uppercase; color:var(--concrete-dim); }
-  .inv3-summary-stat-val { font-family:'Bebas Neue',sans-serif; font-size:16px; letter-spacing:0.5px; line-height:1.1; }
-  .inv3-summary-costs { display:flex; flex-wrap:wrap; gap:12px; font-family:'DM Mono',monospace; font-size:9.5px; color:var(--concrete-dim); margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid var(--asphalt-light); }
-  .inv3-summary-costs b { font-weight:700; }
-  .inv3-summary-table-wrap { overflow-x:auto; }
-  .inv3-summary-table { width:100%; border-collapse:collapse; font-family:'DM Sans',sans-serif; font-size:10.5px; }
-  .inv3-summary-table th { font-family:'DM Mono',monospace; font-size:7.5px; letter-spacing:0.5px; text-transform:uppercase; color:var(--concrete-dim); padding:3px 5px; text-align:left; border-bottom:1px solid var(--asphalt-light); white-space:nowrap; }
-  .inv3-summary-table td { padding:4px 5px; color:var(--white); border-bottom:1px solid rgba(255,255,255,0.05); white-space:nowrap; }
-  .inv3-summary-table tr { cursor:pointer; transition:background 0.1s; }
-  .inv3-summary-table tr:hover td { background:rgba(255,255,255,0.04); }
-  .inv3-summary-table tr.sel td { background:rgba(167,139,250,0.12); color:#a78bfa; }
-  .inv3-summary-empty { font-family:'DM Mono',monospace; font-size:10px; color:var(--concrete-dim); padding:6px 0; }
+  /* Supplier chips + single-supplier progress — one compact row */
+  .inv3-supplier-row { display:flex; align-items:center; flex-wrap:wrap; gap:14px; padding:8px 20px; background:var(--asphalt); border-bottom:1px solid var(--asphalt-light); flex-shrink:0; }
+  .inv3-supplier-chips { flex:1 1 auto; min-width:0; }
+  .inv3-supplier-chips-main { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .inv3-supplier-plant-row { display:flex; flex-wrap:wrap; gap:5px; margin-top:6px; }
+  .inv3-chip { display:inline-flex; align-items:center; }
+  .inv3-supplier-progress { display:flex; align-items:center; gap:10px; flex-wrap:nowrap; flex-shrink:0; margin-left:auto; font-family:'DM Mono',monospace; font-size:10px; color:var(--concrete-dim); white-space:nowrap; }
+  .inv3-supplier-progress-empty { font-style:italic; opacity:0.7; }
+  .inv3-progress-bar { display:flex; align-items:center; gap:6px; flex-shrink:0; }
+  .inv3-progress-track { width:90px; height:8px; border-radius:4px; background:rgba(255,255,255,0.08); overflow:hidden; flex-shrink:0; }
+  .inv3-progress-fill { height:100%; background:#7ecb8f; border-radius:4px; transition:width 0.2s; }
+  .inv3-progress-pct { color:#7ecb8f; font-weight:700; }
+  .inv3-progress-tally { color:var(--white); }
+  .inv3-progress-dollars { color:#f59e0b; }
+  .inv3-progress-outstanding { color:var(--concrete-dim); }
+  .inv3-progress-partial { color:var(--concrete-dim); opacity:0.75; }
   .inv3-view-bar { display:flex; align-items:center; gap:6px; padding:7px 16px; border-bottom:1px solid var(--asphalt-light); flex-shrink:0; }
   .inv3-view-btn { background:none; border:1px solid var(--asphalt-light); border-radius:var(--radius); padding:5px 14px; color:var(--concrete-dim); font-family:'DM Sans',sans-serif; font-size:12px; cursor:pointer; transition:all 0.15s; }
   .inv3-view-btn:hover { border-color:rgba(167,139,250,0.4); color:#a78bfa; }
@@ -2409,12 +2403,9 @@
     .inv3-scroll { padding:8px 8px 20px; }
     .inv3-view-bar { flex-wrap:wrap; }
     .inv3-add-invoice-btn { width:100%; margin-left:0; min-height:44px; }
-    .inv3-supplier-section { flex-direction:column; padding:0 12px 10px; gap:10px; }
-    .inv3-supplier-summary { flex:1 1 auto; min-width:0; max-width:none; width:100%; box-sizing:border-box; margin-top:0; }
-    .inv3-summary-scope button { min-height:44px; padding:4px 14px; }
-    .inv3-summary-col-narrow { display:none; }
-    .inv3-summary-table td, .inv3-summary-table th { padding:12px 6px; min-height:44px; box-sizing:border-box; }
-    .inv3-summary-table { font-size:12px; }
+    .inv3-supplier-row { flex-direction:column; align-items:stretch; padding:8px 12px; gap:8px; }
+    .inv3-chip { min-height:44px; }
+    .inv3-supplier-progress { margin-left:0; width:100%; max-width:100%; flex-wrap:wrap; row-gap:6px; white-space:normal; box-sizing:border-box; }
   }
 
   /* ── Bid Main View redesign ── */
@@ -3702,7 +3693,7 @@ function _checkLocalStorageSize() {
 <script src="/ui-components.js?v=3"></script>
 <script src="/slips.js?v=3"></script>
 <script src="/schedule.js?v=22"></script>
-<script src="/reports.js?v=11"></script>
+<script src="/reports.js?v=12"></script>
 <script src="/mixslip-scanner.js?v=3"></script>
 <script>
 // Global crash reporter for production troubleshooting.
