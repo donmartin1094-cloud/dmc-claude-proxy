@@ -5179,7 +5179,13 @@ function _inv3ActiveYear() {
 
 // ── Entry point ──────────────────────────────────────────────────────────────
 
-function renderInvoiceTracker() {
+// opts.resetScroll — skip restoring scroll position after the rebuild below
+// (used only when switching months/years, where landing at the top of the
+// new period is the wanted behavior). Every other caller (quick approve,
+// modal save/delete, stub edit, supplier filter, view toggle, remote data
+// syncs) just calls renderInvoiceTracker() with no args and keeps its place.
+function renderInvoiceTracker(opts) {
+  opts = opts || {};
   if (!_invMigrationDone) { _invMigrateBrokerRows(); _invMigrationDone = true; }
   var wrap = document.getElementById('invoiceView');
   if (!wrap) return;
@@ -5190,12 +5196,29 @@ function renderInvoiceTracker() {
   var canEdit = (typeof isAdmin === 'function' && isAdmin())
              || (typeof canEditTab === 'function' && canEditTab('ap'));
 
+  // .inv3-scroll (the list/calendar body) is a brand-new element every time
+  // wrap.innerHTML is rebuilt below, so its scroll position is lost unless
+  // captured first and restored after. Mobile Safari can also let the window
+  // itself pick up scroll (rubber-banding / viewport quirks), so save that too.
+  var oldScrollEl    = opts.resetScroll ? null : wrap.querySelector('.inv3-scroll');
+  var savedScrollTop = oldScrollEl ? oldScrollEl.scrollTop : 0;
+  var savedWinX      = opts.resetScroll ? 0 : window.scrollX;
+  var savedWinY      = opts.resetScroll ? 0 : window.scrollY;
+
   wrap.innerHTML = '<div class="inv3-wrap">'
     + _inv3RenderMonthTabs()
     + _inv3KpiBar()
     + _inv3ViewBar(canEdit)
     + (inv3View === 'list' ? _inv3ListView(canEdit) : _inv3CalendarView(canEdit))
     + '</div>';
+
+  if (!opts.resetScroll) {
+    requestAnimationFrame(function() {
+      var newScrollEl = wrap.querySelector('.inv3-scroll');
+      if (newScrollEl) newScrollEl.scrollTop = savedScrollTop;
+      if (savedWinX || savedWinY) window.scrollTo(savedWinX, savedWinY);
+    });
+  }
 
   // Scroll active month tab into view
   setTimeout(function() {
@@ -5619,7 +5642,7 @@ function _inv3DayBlock(dateKey, report, invoice, canEdit) {
       : '';
     var _emptyStyleParts = ['position:relative;'];
     if (!_matchesFilter) _emptyStyleParts.push('opacity:0.25;');
-    return '<div class="inv3-day-block empty" style="'+_emptyStyleParts.join('')+'"'+(handler?' onclick="'+handler+'"':'')+' title="'+escHtml(foremanName)+'">'
+    return '<div class="inv3-day-block empty" data-inv-id="'+escHtml(invId)+'" style="'+_emptyStyleParts.join('')+'"'+(handler?' onclick="'+handler+'"':'')+' title="'+escHtml(foremanName)+'">'
       + _editBtn
       + '<div class="inv3-block-info" style="display:flex;justify-content:space-between;align-items:center;">'
         + '<span>'+_unverifiedFlag+initials+' \xb7 '+jobNo+'</span>'
@@ -5689,7 +5712,7 @@ function _inv3DayBlock(dateKey, report, invoice, canEdit) {
   if (!isApp) _styleParts.push('position:relative;');
   if (!_matchesFilter) _styleParts.push('opacity:0.25;');
   var _styleAttr = _styleParts.length ? ' style="'+_styleParts.join('')+'"' : '';
-  return '<div class="inv3-day-block '+state+'"'+_styleAttr+' onclick="inv3OpenInvoice(\''+escHtml(invoice.id)+'\')" title="'+escHtml(foremanName)+'">'
+  return '<div class="inv3-day-block '+state+'" data-inv-id="'+escHtml(invoice.id)+'"'+_styleAttr+' onclick="inv3OpenInvoice(\''+escHtml(invoice.id)+'\')" title="'+escHtml(foremanName)+'">'
     + (isApp ? '' : '<span onclick="invQuickApprove(\''+escHtml(invoice.id)+'\',event)" style="position:absolute;top:2px;right:4px;font-size:10px;color:#f59e0b;cursor:pointer;font-weight:700;opacity:0.7;padding:2px;" title="Quick approve">&#10003;</span>')
     + '<div class="inv3-block-info" style="display:flex;justify-content:space-between;align-items:center;">'
       + '<span>'+_unverifiedFlag+initials+' \xb7 '+jobNo+'</span>'
@@ -5938,7 +5961,42 @@ function invQuickApprove(invId, event) {
   inv.approved = true;
   if (!inv.approvedAmount) inv.approvedAmount = _inv3BilledTotal(inv);
   if (typeof saveInvoiceList === 'function') saveInvoiceList();
-  if (typeof renderInvoiceTracker === 'function') renderInvoiceTracker();
+
+  // Patch just this one calendar block + the KPI totals in place rather than
+  // rebuilding the whole .inv3-scroll tree for a single-field change — avoids
+  // the scroll jump a full renderInvoiceTracker() rebuild would cause. Falls
+  // back to a full (scroll-preserving) re-render if the block isn't currently
+  // on screen (e.g. list view, or a different month).
+  if (!_inv3PatchApprovedInPlace(inv) && typeof renderInvoiceTracker === 'function') {
+    renderInvoiceTracker();
+  }
+}
+
+// Re-renders a single calendar day-block via the real _inv3DayBlock() (so the
+// markup can never drift from a full render) and swaps it in place, then
+// refreshes the KPI bar the same way. Returns false — caller should fall back
+// to a full render — if either piece isn't currently in the DOM.
+function _inv3PatchApprovedInPlace(inv) {
+  var wrap = document.getElementById('invoiceView');
+  if (!wrap) return false;
+  var blockEl = wrap.querySelector('[data-inv-id="' + CSS.escape(inv.id) + '"]');
+  var kpiEl   = wrap.querySelector('.inv3-kpi-bar');
+  if (!blockEl || !kpiEl) return false;
+
+  var canEdit = (typeof isAdmin === 'function' && isAdmin())
+             || (typeof canEditTab === 'function' && canEditTab('ap'));
+  var report = (typeof foremanReports !== 'undefined' ? foremanReports : []).find(function(r) {
+    return r.date === inv.dateOfWork && (r.foreman || '').toLowerCase() === (inv.foreman || '').toLowerCase();
+  }) || null;
+
+  var tmp = document.createElement('div');
+  tmp.innerHTML = _inv3DayBlock(inv.dateOfWork, report, inv, canEdit);
+  var freshBlockEl = tmp.firstElementChild;
+  if (!freshBlockEl) return false;
+  blockEl.replaceWith(freshBlockEl);
+
+  kpiEl.outerHTML = _inv3KpiBar();
+  return true;
 }
 
 function invShowQCModal(jobNum, date, qcLabel, event) {
@@ -6162,7 +6220,7 @@ function _inv3OnVerify(r) {
 
 function inv3SetTab(tab) {
   inv3ActiveMonth = tab;
-  renderInvoiceTracker();
+  renderInvoiceTracker({ resetScroll: true });
 }
 
 function inv3SetYear(yr) {
@@ -6172,7 +6230,7 @@ function inv3SetYear(yr) {
   } else {
     inv3ActiveMonth = yr+'-'+inv3ActiveMonth.slice(5);
   }
-  renderInvoiceTracker();
+  renderInvoiceTracker({ resetScroll: true });
 }
 
 function inv3SetView(v) {
