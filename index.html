@@ -2350,9 +2350,20 @@
   .inv3-view-btn { background:none; border:1px solid var(--asphalt-light); border-radius:var(--radius); padding:5px 14px; color:var(--concrete-dim); font-family:'DM Sans',sans-serif; font-size:12px; cursor:pointer; transition:all 0.15s; }
   .inv3-view-btn:hover { border-color:rgba(167,139,250,0.4); color:#a78bfa; }
   .inv3-view-btn.active { background:rgba(167,139,250,0.12); border-color:#a78bfa; color:#a78bfa; font-weight:700; }
+  .inv3-zoom-ctrl { display:flex; align-items:center; gap:4px; margin-left:8px; flex-shrink:0; }
+  .inv3-zoom-ctrl button { width:24px; height:24px; min-height:24px; padding:0; border-radius:4px; background:none; border:1px solid var(--asphalt-light); color:var(--concrete-dim); font-family:'DM Mono',monospace; font-size:13px; font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center; transition:all 0.15s; }
+  .inv3-zoom-ctrl button:hover:not(:disabled) { border-color:#a78bfa; color:#a78bfa; }
+  .inv3-zoom-ctrl button:disabled { opacity:0.3; cursor:default; }
+  .inv3-zoom-pct { font-family:'DM Mono',monospace; font-size:10px; color:var(--concrete-dim); min-width:32px; text-align:center; }
+  .inv3-zoom-reset { width:auto !important; padding:0 8px !important; font-size:9px !important; text-transform:uppercase; letter-spacing:0.5px; }
   .inv3-add-invoice-btn { background:#a78bfa; color:#fff; font-family:'DM Mono',monospace; font-size:11px; font-weight:700; padding:10px 16px; border-radius:6px; min-height:36px; border:none; cursor:pointer; margin-left:auto; flex-shrink:0; transition:opacity 0.15s; }
   .inv3-add-invoice-btn:hover { opacity:0.85; }
-  .inv3-scroll { flex:1; overflow-y:auto; overflow-x:hidden; padding:14px 16px 28px; }
+  .inv3-scroll { flex:1; overflow-y:auto; overflow-x:auto; padding:14px 16px 28px; }
+  /* Zoom wrapper sits *inside* .inv3-scroll (not on it) so .inv3-scroll's own
+     scrollTop/scrollHeight — and the scroll-preservation code that reads them
+     — stay in real, unzoomed pixels. At zoom>100% this wrapper's content
+     outgrows .inv3-scroll, which scrolls it like any other overflow. */
+  .inv3-zoom-wrap { zoom: var(--inv3-zoom, 1.15); }
   /* Calendar grid */
   .inv3-cal-month-label { font-family:'Bebas Neue',sans-serif; font-size:17px; letter-spacing:2px; color:var(--white); margin-bottom:8px; padding-left:2px; }
   .inv3-cal-grid { display:grid; grid-template-columns:repeat(7,1fr); border:1px solid var(--asphalt-light); border-radius:var(--radius-lg); overflow:hidden; margin-bottom:24px; }
@@ -2403,6 +2414,7 @@
     .inv3-scroll { padding:8px 8px 20px; }
     .inv3-view-bar { flex-wrap:wrap; }
     .inv3-add-invoice-btn { width:100%; margin-left:0; min-height:44px; }
+    .inv3-zoom-ctrl button { min-height:44px; min-width:44px; }
     .inv3-supplier-row { flex-direction:column; align-items:stretch; padding:8px 12px; gap:8px; }
     .inv3-chip { min-height:44px; }
     .inv3-supplier-progress { margin-left:0; width:100%; max-width:100%; flex-wrap:wrap; row-gap:6px; white-space:normal; box-sizing:border-box; }
@@ -3693,7 +3705,7 @@ function _checkLocalStorageSize() {
 <script src="/ui-components.js?v=3"></script>
 <script src="/slips.js?v=3"></script>
 <script src="/schedule.js?v=22"></script>
-<script src="/reports.js?v=12"></script>
+<script src="/reports.js?v=13"></script>
 <script src="/mixslip-scanner.js?v=3"></script>
 <script>
 // Global crash reporter for production troubleshooting.

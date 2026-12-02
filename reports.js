@@ -4073,6 +4073,7 @@ var _invEditMode = {}; // keyed by invoice ID — true when edit mode active
 var inv3View        = null; // 'calendar' | 'list'
 var inv3ActiveMonth = null; // 'YYYY-MM' | 'Q1-YYYY'
 var _inv3SupplierFilter = null; // { type:'parent'|'plant', name } — session-only, not persisted
+var _inv3Zoom = null; // percentage (70-170, step 10), e.g. 115 — lazy-loaded from localStorage, see renderInvoiceTracker()
 
 // ── Format helpers ────────────────────────────────────────────────────────────
 function invFmt(n) {
@@ -5192,6 +5193,10 @@ function renderInvoiceTracker(opts) {
 
   if (!inv3View) inv3View = localStorage.getItem('dmc_inv_view') || 'calendar';
   if (!inv3ActiveMonth) inv3ActiveMonth = _inv3DefaultMonth();
+  if (_inv3Zoom === null) {
+    var _storedZoom = parseInt(localStorage.getItem('dmc_inv3_zoom'), 10);
+    _inv3Zoom = (!isNaN(_storedZoom) && _storedZoom >= 70 && _storedZoom <= 170) ? _storedZoom : 115;
+  }
 
   var canEdit = (typeof isAdmin === 'function' && isAdmin())
              || (typeof canEditTab === 'function' && canEditTab('ap'));
@@ -5575,9 +5580,16 @@ function _inv3KpiBar() {
 // ── View toggle bar ──────────────────────────────────────────────────────────
 
 function _inv3ViewBar(canEdit) {
+  var _zoomCtrl = '<div class="inv3-zoom-ctrl">'
+    + '<button onclick="_inv3ZoomStep(-10)" title="Zoom out"'+(_inv3Zoom<=70?' disabled':'')+'>−</button>'
+    + '<span class="inv3-zoom-pct">'+_inv3Zoom+'%</span>'
+    + '<button onclick="_inv3ZoomStep(10)" title="Zoom in"'+(_inv3Zoom>=170?' disabled':'')+'>+</button>'
+    + (_inv3Zoom !== 115 ? '<button class="inv3-zoom-reset" onclick="_inv3ZoomReset()" title="Reset to 115%">Reset</button>' : '')
+    + '</div>';
   return '<div class="inv3-view-bar">'
     + '<button class="inv3-view-btn'+(inv3View==='calendar'?' active':'')+'" onclick="inv3SetView(\'calendar\')">&#128197; Calendar</button>'
     + '<button class="inv3-view-btn'+(inv3View==='list'?' active':'')+'" onclick="inv3SetView(\'list\')">&#128203; List</button>'
+    + _zoomCtrl
     + (canEdit ? '<button class="inv3-add-invoice-btn" onclick="openInvoiceModal(null)">+ Add Invoice</button>' : '')
     + '</div>';
 }
@@ -5586,9 +5598,9 @@ function _inv3ViewBar(canEdit) {
 
 function _inv3CalendarView(canEdit) {
   var months = _inv3MonthsForTab(inv3ActiveMonth);
-  var html = '<div class="inv3-scroll">';
+  var html = '<div class="inv3-scroll"><div class="inv3-zoom-wrap" style="--inv3-zoom:'+(_inv3Zoom/100)+';">';
   months.forEach(function(mo) { html += _inv3RenderMonthGrid(mo, canEdit); });
-  return html + '</div>';
+  return html + '</div></div>';
 }
 
 function _inv3RenderMonthGrid(monthKey, canEdit) {
@@ -6295,7 +6307,7 @@ function _inv3ListView(canEdit) {
     return '<div class="inv3-scroll"><div class="inv3-empty-state">No invoices for this period.</div></div>';
   }
 
-  var html = '<div class="inv3-scroll"><div class="inv3-list-wrap"><table class="inv3-list-table">'
+  var html = '<div class="inv3-scroll"><div class="inv3-zoom-wrap" style="--inv3-zoom:'+(_inv3Zoom/100)+';"><div class="inv3-list-wrap"><table class="inv3-list-table">'
     + '<thead><tr><th>Date</th><th>Job #</th><th>Invoice #</th><th>Foreman</th><th>GC</th>'
     + '<th>Mix Type</th><th>Tons</th><th>$/Ton</th>'
     + '<th>Billed</th><th>Approved</th><th>Notes</th></tr></thead><tbody>';
@@ -6350,7 +6362,7 @@ function _inv3ListView(canEdit) {
     }
   });
 
-  return html + '</tbody></table></div></div>';
+  return html + '</tbody></table></div></div></div>';
 }
 
 // ── Verification hook — creates stub invoice when report is verified ──────────
@@ -6450,6 +6462,21 @@ function inv3SetView(v) {
   localStorage.setItem('dmc_inv_view', v);
   renderInvoiceTracker();
 }
+
+// Calendar/list zoom — a CSS zoom factor (not transform:scale(), which would
+// leave .inv3-scroll's own box the same size as its pre-scaled content and
+// so never grow real scrollable overflow) applied to a wrapper *inside*
+// .inv3-scroll, so .inv3-scroll's own scrollTop/scrollHeight — and the
+// existing scroll-preservation code in renderInvoiceTracker() — stay in
+// real, unzoomed pixels and need no changes.
+function _inv3SetZoom(pct) {
+  pct = Math.max(70, Math.min(170, Math.round(pct / 10) * 10));
+  _inv3Zoom = pct;
+  try { localStorage.setItem('dmc_inv3_zoom', String(pct)); } catch(e) {}
+  renderInvoiceTracker();
+}
+function _inv3ZoomStep(delta) { _inv3SetZoom(_inv3Zoom + delta); }
+function _inv3ZoomReset() { _inv3SetZoom(115); }
 
 function inv3OpenInvoice(invId) {
   if (typeof openInvoiceModal==='function') openInvoiceModal(invId);
