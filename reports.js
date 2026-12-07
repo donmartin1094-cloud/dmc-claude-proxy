@@ -8234,6 +8234,25 @@ function renderTimeReports(container) {
   var hoursMap = {};
   try { hoursMap = JSON.parse(localStorage.getItem('dmc_employee_hours') || '{}'); } catch(e) {}
 
+  // Merge in DJ's own home-screen "MY HOURS" grid log (dmc_dj_daily_hours) —
+  // a separate, admin-only daily log with no week grouping or foreman/job
+  // context of its own. This is an in-memory merge for display only; neither
+  // dmc_dj_daily_hours nor dmc_employee_hours is modified or written back.
+  try {
+    var _djDaily = JSON.parse(localStorage.getItem('dmc_dj_daily_hours') || '{}');
+    Object.keys(_djDaily).forEach(function(dateKey) {
+      var hrs = parseFloat(_djDaily[dateKey]) || 0;
+      if (!hrs) return;
+      var wk = (typeof getISOWeekKey === 'function') ? getISOWeekKey(dateKey) : '';
+      if (!wk) return;
+      if (!hoursMap.dj) hoursMap.dj = {};
+      if (!hoursMap.dj[wk]) hoursMap.dj[wk] = { hours: 0, reportIds: [], verified: false, dailyHours: {} };
+      if (hoursMap.dj[wk].dailyHours[dateKey]) return; // a real foreman-report entry for this date takes priority
+      hoursMap.dj[wk].dailyHours[dateKey] = { hours: hrs, foreman: '', jobNum: '', jobName: '', gcName: '' };
+      hoursMap.dj[wk].hours += hrs;
+    });
+  } catch(e) {}
+
   var _isAdminUser = typeof isAdmin === 'function' && isAdmin();
   var _allowedUsernames = _trAllowedUsernames();
 
