@@ -7664,6 +7664,16 @@ function _homeIsAdmin() {
   return ['dj','dj@donmartincorp.com','donmartin','donmartin@donmartincorp.com'].includes(u);
 }
 
+// DJ's identity, specifically — unlike _homeIsAdmin() this excludes Don Martin.
+// dmc_u can legitimately hold either 'dj' or 'dj@donmartincorp.com' (the
+// Firebase auth-state listener falls back to storing the raw email when it
+// can't map it back to a username via the Firestore accounts doc), so both
+// forms must be accepted or DJ's own hours widgets silently go blank.
+function _isDjUser() {
+  var u = (localStorage.getItem('dmc_u') || '').toLowerCase().trim();
+  return u === 'dj' || u === 'dj@donmartincorp.com';
+}
+
 // Shared sticky section header
 function _homeSectionHdr(emoji, title, rightHtml, toggleFn, isOpen) {
   return '<div style="position:sticky;top:0;z-index:2;background:var(--asphalt-mid);padding:6px 12px;' +
@@ -8481,7 +8491,7 @@ function _homeFleetRerender() {
 var _homeDJDayEditing = null; // dateKey being edited, e.g. '2026-03-30'
 
 function _homeDJHoursWidget() {
-  if ((localStorage.getItem('dmc_u')||'').toLowerCase() !== 'dj') return '';
+  if (!_isDjUser()) return '';
   var today = new Date();
   var todayKey = today.getFullYear() + '-' + String(today.getMonth()+1).padStart(2,'0') + '-' + String(today.getDate()).padStart(2,'0');
   var dow = today.getDay();
@@ -10375,6 +10385,8 @@ function renderHomeView(el) {
       .map(id => HOME_WIDGETS_DEF.find(w => w.id === id))
       .filter(w => {
         if (!w) return false;
+        // Pinned for DJ — cannot be hidden via Customize Dashboard's widget toggles.
+        if (w.id === 'myhours' && _isDjUser()) return true;
         if (_isDriver)   return _driverWidgets.has(w.id);
         if (_isForeman)  return _foremanWidgets.has(w.id);
         if (_isCrewRole) return _crewWidgets.has(w.id);
@@ -10687,7 +10699,7 @@ function buildWidget(id, displayName, pos) {
       case 'fleet':         html = widgetEquipment(); break;
       case 'lowbedmoves':    html = widgetLowbedMoves(); break;
       case 'foremanreport':  html = widgetForemanReport(); break;
-      case 'myhours':        { var _showMyHours = (localStorage.getItem('dmc_u')||'').toLowerCase() === 'dj'; html = _showMyHours ? widgetMyHours() : ''; } break;
+      case 'myhours':        { html = _isDjUser() ? widgetMyHours() : ''; } break;
       case 'atowbills':      html = widgetATowBills(); break;
       case 'fleetstatus':    html = widgetFleetStatus(); break;
       case 'equipalerts':    html = widgetEquipAlerts(); break;
